@@ -1,0 +1,96 @@
+# voir
+
+A quiet Rust / egui image viewer. Open a file immediately; discover its neighbors independently. No thumbnail crawler, recursive scan or speculative reads of the rest of your network drive.
+
+```sh
+# Rust 1.98+, NASM on x86/x86_64 (AVIF decoder assembly)
+cargo run --release -- /path/to/image.jpg
+cargo run --release -- --software /path/to/image.jpg
+cargo test
+```
+
+The native application uses wgpu for display and CPU workers for decoding, editing and encoding. `--software` selects a CPU adapter: on Linux install Mesa's Vulkan software driver (lavapipe). A graphics card is not required, but a working window system and graphics API implementation are. Windows and macOS use eframe's native backends; those platforms have not yet been exercised here. Linux file dialogs use the desktop portal.
+
+## Controls
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+O / drop a file | Open |
+| Left / Right | Previous / next image |
+| H / V | Horizontal / vertical flip |
+| L / R | Rotate left / right |
+| Shift+C | Crop: drag a rectangle, then Apply crop |
+| Ctrl+R | Resize in pixels or percent, optional aspect lock |
+| Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
+| Ctrl+H | RGB histogram |
+| Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
+| M | Toggle the zoom minimap |
+| P | Switch between the spherical and flat views of an Insta360 photo |
+| B | Toggle the checkerboard behind transparent pixels |
+| T | Toggle window transparency on supported compositors |
+| Tab / Alt | Toggle the menu and status bar. Alt opens the same controls on Windows and Linux |
+| Alt+F / E / V / T / P | Open File, Edit, View, Tools or Preferences on Windows and Linux |
+| I | Color picker. Click to save and copy a color. Hold Shift for a magnifier. |
+| Space + left drag / middle drag | Pan |
+| Wheel / pinch | Zoom around the pointer |
+| Shift + wheel / Ctrl + wheel | Pan horizontally / vertically |
+| F / 1 | Fit / native pixel size |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+Shift+S | Save as / convert |
+| S / D / C | In “Keep your changes”, open Save as / discard / cancel |
+| F11 | Fullscreen |
+| Ctrl+, | Rebind shortcuts (persisted between launches) |
+| Escape | Dismiss active tool/window, otherwise close; protect unsaved edits |
+
+The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. The View menu remembers the minimap, checkerboard and window transparency settings. Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
+
+Drag down from the top ruler for a horizontal guide or right from the left ruler for a vertical guide. Drag a guide to reposition it or return it to a ruler to remove it. Guides follow the image as you zoom and pan. They stay with the current image when you hide the rulers and never appear in exports.
+
+The picker reads full-resolution pixels and suggests a nearby CSS color name. Hold Shift and move one magnifier cell to step one source pixel, even when zoomed out. Saved swatches retain their RGBA values across files and restarts. Click a swatch to copy it in HEX, RGB or HSL, or click × to remove it. HEX includes alpha.
+
+## Insta360 photos
+
+Dual-fisheye INSP stills and compatible Insta360 DNGs open in an interactive 360° view. Drag to look around, scroll to zoom, and double-click or press F to reset. Press P to inspect the two original lens images. Pixel tools, edits and exports use the flat layout. Undo all edits to make spherical viewing available again.
+
+The viewer projects the two lenses onto a sphere, using embedded lens centers and radii when available. It assumes an upright camera and blends the overlap approximately. Nearby objects can show a seam. The view has no stereoscopic depth or automatic horizon leveling. INSV video is unsupported.
+
+Right-click the image for tools. Use the arrow keys to navigate menus, Enter to select, and Escape to dismiss. Tab keeps its normal focus behavior in dialogs. On macOS use Command in place of Ctrl and the system menu bar for application commands. The Edit menu also offers grayscale, inversion, brightness and contrast. Files on disk change only through an explicit export. Undo retains up to 16 versions within a 256 MiB pixel-history budget.
+
+## Image details
+
+**Overview** shows the current dimensions and aspect ratio alongside the original file properties. Camera, lens, exposure and credit details appear when available. Click the filename to copy its path.
+
+If the source has valid EXIF GPS coordinates, Overview marks them on an offline map. The map uses [Natural Earth 1:50m country boundaries](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/) (public domain). Only clicking the OpenStreetMap link opens those coordinates in a browser.
+
+**EXIF** groups source fields by directory, including thumbnail tags. **Developer** shows source color and byte order, the current RGBA buffer layout, numeric tag IDs, TIFF types and raw values. Filter either view by name, value, type or hexadecimal ID. Click a value to copy it.
+
+**Copy JSON** includes the current buffer properties and all parsed source tags, including location fields, regardless of the filter. Rationals are exact numerator-denominator pairs. Large arrays over 256 elements and ASCII payloads over 4 KiB are represented by an omission marker. AVIF currently provides image properties only.
+
+## Rendering and responsiveness
+
+- Two decoder workers, one directory worker, a tile worker and background edit/export jobs. Pending image requests are coalesced; generation IDs reject stale results.
+- Opening the selected image does not depend on folder discovery. The scanner reads directory names, sorts paths and filters extensions from the codec registry; it never stats entries or opens neighbors. An OS directory read already in flight cannot be interrupted.
+- Large images can show an embedded EXIF thumbnail or camera preview during decoding. Once the decoded pixels are available, a display pyramid starts with a whole-image overview and refines the visible region to match zoom and display density. The viewer switches levels only when the entire visible area is ready. This also keeps transparent pixels from blending over earlier levels.
+- The pyramid uses 512×512 tiles internally with one-pixel gutters and a 128 MiB texture budget. The worker averages premultiplied colors for smaller levels and preserves original pixels at native size. At most four tiles await upload and at most four are uploaded per UI frame. Very large viewports use a coarser level to stay within budget.
+- The full decoded image stays in CPU RAM. Images and resize outputs are limited to 128 megapixels. AVIF, RAW, INSP, PSD and PSB have a 256 MiB encoded input limit. No folder-wide image cache or prefetching.
+- Exports encode beside the destination, flush and sync before replacement. Errors leave the existing destination intact. Existing files require explicit confirmation.
+
+## Formats and extension seam
+
+The viewer opens PNG, JPEG, JPEG XL, WebP, AVIF, GIF, TIFF, BMP, TGA, HDR, OpenEXR, ICO, Netpbm, QOI, DDS, Farbfeld and JPEG-based Insta360 INSP stills within the underlying decoders' supported variants.
+
+Photoshop PSD and PSB files open read-only using the saved composite, including transparency. If the file lacks a composite, save it in Photoshop with **Maximize Compatibility** enabled. Individual layers are unavailable. Decoded composite channels are limited to 1 GiB.
+
+Camera RAW files (Nikon NEF/NRW, DNG, Sony ARW and Canon CR2) open read-only using [rawler](https://crates.io/crates/rawler) (LGPL-2.1). Camera and compression support depend on the decoder. A camera preview may look different from the final developed image. The viewer develops the sensor data with white balance, demosaicing and sRGB conversion, then applies orientation. Large RAW files can take several seconds and over a gigabyte of working memory. Editing and export use the developed 8-bit image. The original sensor data stays untouched.
+
+Save: PNG, JPEG, WebP (lossless), AVIF, TIFF, BMP, GIF, QOI and TGA. JPEG/AVIF have quality controls; PNG/AVIF offer smaller/slower encoding. JPEG composites alpha onto white.
+
+[`src/codecs.rs`](src/codecs.rs) owns the format registry. Each `Codec` declares a name, extensions, independent optional decoder and encoder callbacks, and supported encoding controls. Dialog filters, directory navigation, load dispatch and export choices all derive from the same registry. Built-ins use `image`, `jxl-oxide` and `avif-decode`.
+
+To add a built-in, add a registry entry and its decoder/encoder callback; viewer widgets and workers need no format-specific branches. `Registry::register` validates additional providers and rejects overlapping capabilities. This is an in-process extension seam, **not a stable binary plugin ABI**. A future plugin host should own library/process lifetimes and translate a versioned protocol into these callbacks; Rust trait objects or structs should not cross a dynamic-library ABI boundary.
+
+## Current limits
+
+This first native version displays the first frame of animated images. Editing and display normalize to 8-bit RGBA. HDR tone mapping, wide-gamut/ICC color management and high-bit-depth editing are not implemented. Exports intentionally strip metadata. The inspector shows source tags. JPEG XL is decode-only. HEIC and SVG need additional codecs. WASM, dynamic plugin loading, packaging and platform-specific file associations are not implemented yet.
+
+The tests cover all built-in export roundtrips (including AVIF), alpha handling, failed-export safety, undo state, codec registration, display pyramid coverage, GPS parsing, input controls and folder navigation with 10,000 neighboring files. Actual pCloud/network latency requires measurement on the target mount; local tests do not establish network performance.

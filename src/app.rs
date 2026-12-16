@@ -1,0 +1,1876 @@
+mod inspector;
+mod navigation;
+mod panorama;
+mod picker;
+mod rulers;
+use crate::shortcuts::{self, Action, Binding};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use std::path::PathBuf;
+use voir::{
+    document::Document,
+    imaging::Edit,
+    worker::{Backend, Event, SaveJob},
+};
+
+const ACCENT: Color32 = Color32::from_rgb(204, 245, 112);
+const MUTED: Color32 = Color32::from_rgb(136, 144, 153);
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    View,
+    Crop,
+    Ruler,
+    Picker,
+}
+enum Pending {
+    Open(PathBuf),
+    Close,
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Menu {
+    root: usize,
+    row: Option<usize>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct ViewOptions {
+    minimap: bool,
+    checkerboard: bool,
+    transparent: bool,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            minimap: true,
+            checkerboard: true,
+            transparent: false,
+        }
+    }
+}
+
+impl ViewOptions {
+    fn menu_label(&self, action: Action) -> String {
+        let checked = match action {
+            Action::Minimap => self.minimap,
+            Action::Checkerboard => self.checkerboard,
+            Action::Transparent => self.transparent,
+            _ => return action.label().into(),
+        };
+        format!("{}  {}", if checked { "✓" } else { "  " }, action.label())
+    }
+}
+
+pub struct Voir {
+    #[cfg(target_os = "linux")]
+    wayland_dnd: Option<smithay_clipboard::UriDrops>,
+    backend: Backend,
+    doc: Option<Document>,
+    tiles: voir::tiles::Renderer,
+    preview: Option<egui::TextureHandle>,
+    view: ViewOptions,
+    id: u64,
+    scan_id: u64,
+    selected: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    scanning: bool,
+    loading: bool,
+    editing: bool,
+    saving: bool,
+    dialog: bool,
+    pending: Option<Pending>,
+    exit_after_save: bool,
+    allow_close: bool,
+    error: Option<String>,
+    status: String,
+    zoom: f32,
+    fit: bool,
+    pan: Vec2,
+    tool: Tool,
+    rulers: rulers::Rulers,
+    start: Option<Pos2>,
+    end: Option<Pos2>,
+    picker: picker::Picker,
+    camera: Option<panorama::Camera>,
+    histogram: bool,
+    metadata: bool,
+    details: inspector::Details,
+    resize: bool,
+    resize_percent: bool,
+    resize_width: f32,
+    resize_height: f32,
+    lock_aspect: bool,
+    export: bool,
+    export_target: Option<PathBuf>,
+    export_codec: usize,
+    quality: u8,
+    optimize: bool,
+    settings: bool,
+    capture: Option<Action>,
+    bindings: Vec<Binding>,
+    fullscreen: bool,
+    menu: Option<Menu>,
+    alt_pending: bool,
+    alt_held: bool,
+    adjustments: bool,
+    #[cfg(target_os = "macos")]
+    native_menu: crate::native_menu::NativeMenu,
+    brightness: i32,
+    contrast: f32,
+}
+
+impl Voir {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        let mut bindings: Vec<Binding> = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "shortcuts"))
+            .unwrap_or_else(shortcuts::defaults);
+        let ctx = cc.egui_ctx.clone();
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color32::from_rgb(22, 24, 28);
+        visuals.window_fill = Color32::from_rgb(29, 32, 37);
+        visuals.extreme_bg_color = Color32::from_rgb(14, 16, 19);
+        visuals.selection.bg_fill = ACCENT.gamma_multiply(0.3);
+        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(73, 88, 52);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 53, 60);
+        visuals.widgets.noninteractive.bg_stroke =
+            Stroke::new(1.0_f32, Color32::from_rgb(46, 50, 57));
+        visuals.window_corner_radius = 10.into();
+        ctx.set_visuals(visuals);
+        ctx.global_style_mut(|s| {
+            s.spacing.item_spacing = Vec2::new(10.0, 7.0);
+            s.spacing.button_padding = Vec2::new(12.0, 7.0);
+            s.text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+        });
+        // New releases can introduce actions without invalidating existing bindings.
+        for mut default in shortcuts::defaults() {
+            if !bindings.iter().any(|b| b.action == default.action) {
+                if bindings.iter().any(|b| {
+                    b.key == default.key
+                        && b.command == default.command
+                        && b.shift == default.shift
+                        && b.alt == default.alt
+                }) {
+                    default.key.clear();
+                }
+                bindings.push(default);
+            }
+        }
+        let repaint = ctx.clone();
+        let mut app = Self {
+            #[cfg(target_os = "linux")]
+            wayland_dnd: smithay_clipboard::UriDrops::attach(cc, {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            backend: Backend::new(move || repaint.request_repaint()),
+            doc: None,
+            preview: None,
+            view: cc
+                .storage
+                .and_then(|s| eframe::get_value(s, "view"))
+                .unwrap_or_default(),
+            tiles: voir::tiles::Renderer::new(ctx.clone()),
+            id: 0,
+            scan_id: 0,
+            selected: None,
+            files: vec![],
+            scanning: false,
+            loading: false,
+            editing: false,
+            saving: false,
+            dialog: false,
+            pending: None,
+            exit_after_save: false,
+            allow_close: false,
+            error: None,
+            status: "Ready when you are".into(),
+            zoom: 1.0,
+            fit: true,
+            pan: Vec2::ZERO,
+            tool: Tool::View,
+            rulers: Default::default(),
+            start: None,
+            end: None,
+            picker: picker::Picker::new(cc.storage),
+            camera: None,
+            histogram: false,
+            metadata: false,
+            details: Default::default(),
+            resize: false,
+            resize_percent: false,
+            resize_width: 1.0,
+            resize_height: 1.0,
+            lock_aspect: true,
+            export: false,
+            export_target: None,
+            export_codec: 0,
+            quality: 90,
+            optimize: true,
+            settings: false,
+            capture: None,
+            bindings: bindings.clone(),
+            fullscreen: false,
+            menu: None,
+            alt_pending: false,
+            alt_held: false,
+            adjustments: false,
+            #[cfg(target_os = "macos")]
+            native_menu: crate::native_menu::NativeMenu::new(ctx.clone(), &bindings),
+            brightness: 0,
+            contrast: 0.0,
+        };
+        if let Some(path) = path {
+            app.open(path);
+        }
+        app
+    }
+    fn output_codec(&self) -> voir::codecs::Codec {
+        self.backend.registry.codecs()[self.export_codec]
+    }
+    fn blocked(&self) -> bool {
+        self.editing
+            || self.saving
+            || self.dialog
+            || self.pending.is_some()
+            || self.export_target.is_some()
+    }
+    fn editable(&self) -> bool {
+        self.doc.is_some() && !self.loading && !self.blocked()
+    }
+    fn open(&mut self, path: PathBuf) {
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().unwrap_or_default().join(path)
+        };
+        let new_folder = self.selected.as_ref().and_then(|p| p.parent()) != path.parent();
+        self.id += 1;
+        self.doc = None;
+        self.camera = None;
+        self.preview = None;
+        self.tiles.clear();
+        self.resize = false;
+        self.export = false;
+        self.tool = Tool::View;
+        self.rulers = Default::default();
+        if new_folder || self.selected.is_none() {
+            self.scan_id += 1;
+            self.files.clear();
+            self.scanning = true;
+            self.backend.scan(self.scan_id, path.clone());
+        }
+        self.selected = Some(path.clone());
+        self.loading = true;
+        self.error = None;
+        self.status = "Opening image…".into();
+        self.backend.load(self.id, path);
+    }
+    fn request(&mut self, pending: Pending, ctx: &egui::Context) {
+        if matches!(pending, Pending::Close) {
+            if self.saving {
+                self.pending = Some(pending);
+                self.exit_after_save = true;
+                return;
+            }
+            if self.editing {
+                self.pending = Some(pending);
+                return;
+            }
+        }
+        if self.blocked() {
+            return;
+        }
+        if self.doc.as_ref().is_some_and(Document::dirty) {
+            self.pending = Some(pending);
+        } else {
+            self.perform(pending, ctx);
+        }
+    }
+    fn perform(&mut self, pending: Pending, ctx: &egui::Context) {
+        match pending {
+            Pending::Open(path) => self.open(path),
+            Pending::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+    fn refresh_texture(&mut self, _ctx: &egui::Context) {
+        self.tiles.clear();
+        self.camera = None;
+        self.start = None;
+        self.end = None;
+        self.picker.reset_sample();
+    }
+    fn events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.backend.events.try_recv() {
+            match event {
+                Event::Preview(id, color) if id == self.id && self.loading => {
+                    self.preview = Some(ctx.load_texture(
+                        "opening-preview",
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                Event::Loaded(id, path, result) if id == self.id => {
+                    self.loading = false;
+                    match result {
+                        Ok(loaded) => {
+                            let spherical =
+                                loaded.metadata.lenses.is_some() && self.tool == Tool::View;
+                            self.doc = Some(Document::new(path, loaded.pixels, loaded.metadata));
+                            self.refresh_texture(ctx);
+                            if spherical {
+                                self.camera = Some(Default::default());
+                            }
+                            self.fit = true;
+                            self.pan = Vec2::ZERO;
+                            self.status = "".into();
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            self.preview = None;
+                            self.status = "Could not open image".into();
+                        }
+                    }
+                }
+                Event::Catalog(id, result) if id == self.scan_id => {
+                    self.scanning = false;
+                    match result {
+                        Ok(files) => self.files = files,
+                        Err(e) => self.error = Some(format!("Folder navigation unavailable: {e}")),
+                    }
+                }
+                Event::Edited(id, result) if id == self.id => {
+                    self.editing = false;
+                    match result {
+                        Ok(pixels) => {
+                            if let Some(doc) = &mut self.doc {
+                                doc.edit(pixels);
+                            }
+                            self.refresh_texture(ctx);
+                            self.status = "Edited · original file untouched".into();
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Event::Saved(id, revision, path, result) => {
+                    self.saving = false;
+                    match result {
+                        Ok(()) => {
+                            if id == self.id
+                                && let Some(doc) = &mut self.doc
+                            {
+                                doc.saved_revision = revision;
+                            }
+                            self.status = format!("Saved {}", path.display());
+                            self.export = false;
+                            if self.exit_after_save {
+                                self.exit_after_save = false;
+                                if let Some(pending) = self.pending.take() {
+                                    self.perform(pending, ctx);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            self.exit_after_save = false;
+                        }
+                    }
+                }
+                Event::OpenDialog(path) => {
+                    self.dialog = false;
+                    if let Some(path) = path {
+                        self.request(Pending::Open(path), ctx);
+                    }
+                }
+                Event::SaveDialog(result) => {
+                    self.dialog = false;
+                    match result {
+                        Ok(Some((path, exists))) => {
+                            if exists {
+                                self.export_target = Some(path);
+                            } else {
+                                self.save_to(path, false);
+                            }
+                        }
+                        Ok(None) => self.exit_after_save = false,
+                        Err(e) => {
+                            self.error = Some(e);
+                            self.exit_after_save = false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn edit(&mut self, op: Edit) {
+        if !self.editable() {
+            return;
+        }
+        let doc = self.doc.as_ref().unwrap();
+        self.editing = true;
+        self.status = "Processing…".into();
+        self.backend.edit(self.id, doc.pixels.clone(), op);
+    }
+    fn save_to(&mut self, path: PathBuf, overwrite: bool) {
+        if let Some(doc) = &self.doc {
+            self.saving = true;
+            self.backend.save(SaveJob {
+                id: self.id,
+                revision: doc.revision,
+                path,
+                pixels: doc.pixels.clone(),
+                codec: self.output_codec(),
+                options: voir::codecs::ExportOptions {
+                    quality: self.quality,
+                    optimize: self.optimize,
+                },
+                overwrite,
+            });
+        }
+    }
+    fn navigate(&mut self, delta: isize, ctx: &egui::Context) {
+        if let Some(index) = self
+            .selected
+            .as_ref()
+            .and_then(|p| self.files.binary_search(p).ok())
+        {
+            let next = (index as isize + delta)
+                .clamp(0, self.files.len().saturating_sub(1) as isize)
+                as usize;
+            if next != index {
+                self.request(Pending::Open(self.files[next].clone()), ctx);
+            }
+        }
+    }
+    fn action(&mut self, action: Action, ctx: &egui::Context) {
+        if action == Action::Close {
+            if egui::Popup::is_any_open(ctx) {
+                egui::Popup::close_all(ctx);
+                self.menu = None;
+                return;
+            }
+            if self.pending.is_some() {
+                self.pending = None;
+                self.exit_after_save = false;
+                return;
+            }
+            if self.settings || self.export || self.resize || self.adjustments {
+                self.adjustments = false;
+                self.settings = false;
+                self.export = false;
+                self.resize = false;
+                self.capture = None;
+                return;
+            }
+            if self.tool != Tool::View {
+                self.set_tool(Tool::View);
+                return;
+            }
+            self.request(Pending::Close, ctx);
+            return;
+        }
+        if self.blocked() {
+            return;
+        }
+        match action {
+            Action::Open => {
+                self.dialog = true;
+                self.backend.open_dialog();
+            }
+            Action::Export if self.doc.is_some() => self.export = true,
+            Action::Previous => self.navigate(-1, ctx),
+            Action::Next => self.navigate(1, ctx),
+            Action::Grayscale => self.edit(Edit::Grayscale),
+            Action::Invert => self.edit(Edit::Invert),
+            Action::Adjust => self.adjustments = true,
+            Action::FlipH => self.edit(Edit::FlipH),
+            Action::FlipV => self.edit(Edit::FlipV),
+            Action::Left => self.edit(Edit::Left),
+            Action::Right => self.edit(Edit::Right),
+            Action::Crop => self.set_tool(Tool::Crop),
+            Action::Ruler => self.set_tool(Tool::Ruler),
+            Action::Picker => self.set_tool(Tool::Picker),
+            Action::Histogram => self.histogram = !self.histogram,
+            Action::Overview | Action::Exif => {
+                self.metadata = true;
+                self.details.page = if action == Action::Overview {
+                    inspector::Page::Overview
+                } else {
+                    inspector::Page::Exif
+                };
+            }
+            Action::Panorama => {
+                if self.camera.is_some() {
+                    self.camera = None;
+                } else if self
+                    .doc
+                    .as_ref()
+                    .is_some_and(|doc| doc.revision == 0 && doc.metadata.lenses.is_some())
+                {
+                    self.set_tool(Tool::View);
+                    self.camera = Some(Default::default());
+                }
+            }
+            Action::Minimap => self.view.minimap = !self.view.minimap,
+            Action::Checkerboard => self.view.checkerboard = !self.view.checkerboard,
+            Action::Transparent => self.view.transparent = !self.view.transparent,
+            Action::Resize if self.editable() => {
+                let size = self.doc.as_ref().unwrap().pixels.image.dimensions();
+                self.resize_width = size.0 as f32;
+                self.resize_height = size.1 as f32;
+                self.resize_percent = false;
+                self.resize = true;
+            }
+            Action::Fit => {
+                if let Some(camera) = &mut self.camera {
+                    *camera = Default::default();
+                }
+                self.fit = true;
+                self.pan = Vec2::ZERO;
+            }
+            Action::Actual => {
+                self.camera = None;
+                self.fit = false;
+                self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
+            }
+            Action::Undo | Action::Redo if self.editable() => {
+                let doc = self.doc.as_mut().unwrap();
+                let changed = if action == Action::Undo {
+                    doc.undo()
+                } else {
+                    doc.redo()
+                };
+                if changed {
+                    self.refresh_texture(ctx);
+                }
+            }
+            Action::Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            Action::Interface => self.toggle_menu(ctx),
+            Action::Settings => self.settings = !self.settings,
+            _ => {}
+        }
+    }
+    fn set_tool(&mut self, tool: Tool) {
+        self.tool = if self.tool == tool { Tool::View } else { tool };
+        self.camera = None;
+        self.rulers.cancel_drag();
+        self.picker.reset_sample();
+        self.start = None;
+        self.end = None;
+    }
+    fn shortcut(&self, action: Action) -> String {
+        self.bindings
+            .iter()
+            .find(|b| b.action == action)
+            .map(Binding::text)
+            .unwrap_or_default()
+    }
+    fn menu_item(&mut self, ui: &mut egui::Ui, action: Action) {
+        if ui
+            .add(
+                egui::Button::new(self.view.menu_label(action))
+                    .shortcut_text(self.shortcut(action)),
+            )
+            .clicked()
+        {
+            self.action(action, ui.ctx());
+            ui.close();
+        }
+    }
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        for (label, _, actions) in shortcuts::MENUS {
+            ui.menu_button(*label, |ui| {
+                for action in *actions {
+                    self.menu_item(ui, *action);
+                }
+            });
+        }
+    }
+    fn toggle_menu(&mut self, ctx: &egui::Context) {
+        egui::Popup::close_all(ctx);
+        ctx.memory_mut(|m| m.stop_text_input());
+        self.menu = self.menu.is_none().then(Menu::default);
+    }
+
+    fn menu_input(&mut self, ctx: &egui::Context) -> bool {
+        if self.dialog
+            || self.pending.is_some()
+            || self.export_target.is_some()
+            || self.export
+            || self.resize
+            || self.settings
+            || self.adjustments
+        {
+            self.alt_pending = false;
+            self.alt_held = false;
+            return false;
+        }
+        let (alt, focused, keys) = ctx.input(|i| {
+            let keys = i
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        repeat,
+                        ..
+                    } => Some((*key, *modifiers, *repeat)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (i.modifiers.alt, i.focused, keys)
+        });
+        if !focused {
+            self.alt_pending = false;
+            self.alt_held = false;
+            return false;
+        }
+        if !cfg!(target_os = "macos") {
+            if alt && !ctx.input(|i| i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command) {
+                if !self.alt_held {
+                    self.alt_pending = true;
+                }
+            } else if alt {
+                self.alt_pending = false;
+            }
+            self.alt_held = alt;
+            if keys.iter().any(|(_, m, _)| m.alt) || ctx.input(|i| i.pointer.any_pressed()) {
+                self.alt_pending = false;
+            }
+            if !alt && std::mem::take(&mut self.alt_pending) {
+                self.toggle_menu(ctx);
+            }
+        }
+        let mut handled = false;
+        for (key, modifiers, repeat) in keys {
+            let toggle = self
+                .bindings
+                .iter()
+                .any(|b| b.action == Action::Interface && b.matches(key, modifiers));
+            let mnemonic = !cfg!(target_os = "macos")
+                && (modifiers.alt || self.menu.as_ref().is_some_and(|m| m.row.is_none()))
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.shift;
+            if toggle && (key == egui::Key::Tab || !ctx.egui_wants_keyboard_input()) {
+                if !repeat {
+                    self.toggle_menu(ctx);
+                }
+            } else if mnemonic
+                && let Some(root) = shortcuts::MENUS.iter().position(|(_, k, _)| *k == key)
+            {
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.menu = Some(Menu { root, row: Some(0) });
+            } else if let Some(menu) = &mut self.menu
+                && !modifiers.any()
+            {
+                use egui::Key::*;
+                let actions = shortcuts::MENUS[menu.root].2;
+                match key {
+                    ArrowLeft | ArrowRight => {
+                        let count = shortcuts::MENUS.len();
+                        menu.root =
+                            (menu.root + if key == ArrowRight { 1 } else { count - 1 }) % count;
+                        menu.row = menu.row.map(|_| 0);
+                    }
+                    ArrowUp | ArrowDown => {
+                        let count = actions.len();
+                        menu.row = Some(if key == ArrowDown {
+                            menu.row.map_or(0, |row| (row + 1) % count)
+                        } else {
+                            (menu.row.unwrap_or(0) + count - 1) % count
+                        });
+                    }
+                    Enter | Space => {
+                        if let Some(row) = menu.row {
+                            let action = actions[row];
+                            self.menu = None;
+                            if action != Action::Interface {
+                                self.action(action, ctx);
+                            }
+                        } else {
+                            menu.row = Some(0);
+                        }
+                    }
+                    Escape => self.menu = None,
+                    _ => continue,
+                }
+            } else {
+                continue;
+            }
+            // egui schedules Tab/arrow focus traversal before App::ui gets the event.
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            ctx.input_mut(|i| {
+                i.consume_key(modifiers, key);
+            });
+            handled = true;
+        }
+        handled
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(menu) = &mut self.menu else { return };
+        let mut selected = None;
+        let mut dismiss = false;
+        let panel = egui::Panel::top("standard-menu")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(25, 28, 32))
+                    .inner_margin(egui::Margin::symmetric(10, 5)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+                    let mut roots = vec![];
+                    for (index, (name, _, _)) in shortcuts::MENUS.iter().enumerate() {
+                        let active = index == menu.root;
+                        let button = egui::Button::new(RichText::new(*name).color(if active {
+                            ACCENT
+                        } else {
+                            Color32::LIGHT_GRAY
+                        }))
+                        .frame_when_inactive(active);
+                        let response = ui.add(button);
+                        if response.clicked() {
+                            if active && menu.row.is_some() {
+                                dismiss = true;
+                            } else {
+                                menu.root = index;
+                                menu.row = Some(0);
+                            }
+                        } else if moved && response.hovered() && menu.row.is_some() && !active {
+                            menu.root = index;
+                            menu.row = Some(0);
+                        }
+                        roots.push(response);
+                    }
+                    if let Some(row) = &mut menu.row {
+                        let mut open = true;
+                        egui::Popup::menu(&roots[menu.root])
+                            .open_bool(&mut open)
+                            .show(|ui| {
+                                ui.set_min_width(248.0);
+                                ui.spacing_mut().button_padding = egui::vec2(12., 8.);
+                                for (i, action) in shortcuts::MENUS[menu.root].2.iter().enumerate()
+                                {
+                                    let item = ui.add(
+                                        egui::Button::new(self.view.menu_label(*action))
+                                            .shortcut_text(
+                                                self.bindings
+                                                    .iter()
+                                                    .find(|b| b.action == *action)
+                                                    .map(Binding::text)
+                                                    .unwrap_or_default(),
+                                            )
+                                            .selected(*row == i),
+                                    );
+                                    if item.hovered() && moved {
+                                        *row = i;
+                                    }
+                                    if item.clicked() {
+                                        selected = Some(*action);
+                                    }
+                                }
+                            });
+                        dismiss |= !open;
+                    }
+                });
+            });
+        if dismiss
+            || selected.is_some()
+            || (menu.row.is_none() && panel.response.clicked_elsewhere())
+        {
+            self.menu = None;
+        }
+        if let Some(action) = selected
+            && action != Action::Interface
+        {
+            self.action(action, ui.ctx());
+        }
+    }
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(25, 28, 32))
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.loading || self.editing || self.saving || self.scanning {
+                        ui.spinner();
+                    }
+                    if let Some(doc) = &self.doc {
+                        let (w, h) = doc.pixels.image.dimensions();
+                        ui.label(RichText::new(format!("{w} × {h}")).monospace());
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if let Some(camera) = &self.camera {
+                                format!("{:.0}° FOV", camera.degrees())
+                            } else {
+                                format!("{:.0}%", self.zoom * 100.0)
+                            })
+                            .monospace()
+                            .color(ACCENT),
+                        );
+                        if doc.dirty() {
+                            ui.label(RichText::new("● edited").color(ACCENT));
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("A little less interface. A lot more image.")
+                                .color(MUTED),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Next").on_hover_text("Next image").clicked() {
+                            self.navigate(1, ui.ctx());
+                        }
+                        let index = self
+                            .selected
+                            .as_ref()
+                            .and_then(|p| self.files.binary_search(p).ok());
+                        ui.label(
+                            RichText::new(index.map_or_else(
+                                || {
+                                    if self.scanning {
+                                        "listing…".into()
+                                    } else {
+                                        "—".into()
+                                    }
+                                },
+                                |i| format!("{} / {}", i + 1, self.files.len()),
+                            ))
+                            .monospace()
+                            .color(MUTED),
+                        );
+                        if ui
+                            .button("Previous")
+                            .on_hover_text("Previous image")
+                            .clicked()
+                        {
+                            self.navigate(-1, ui.ctx());
+                        }
+                        if ui.button("Fit").clicked() {
+                            self.action(Action::Fit, ui.ctx());
+                        }
+                        if ui.button("1:1").clicked() {
+                            self.action(Action::Actual, ui.ctx());
+                        }
+                    });
+                });
+            });
+    }
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| {
+                let area = ui.max_rect();
+                if self.doc.is_none() && self.loading {
+                    if let Some(texture) = &self.preview {
+                        let size = texture.size_vec2();
+                        let rect = Rect::from_center_size(
+                            area.center(),
+                            size * navigation::fit(area, size),
+                        );
+                        ui.painter().image(
+                            texture.id(),
+                            rect,
+                            Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.spinner();
+                        });
+                    }
+                    return;
+                }
+                if self.doc.is_none() {
+                    ui.scope_builder(
+                        egui::UiBuilder::new().max_rect(Rect::from_center_size(
+                            area.center(),
+                            Vec2::new(480.0, 260.0),
+                        )),
+                        |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("voir").size(76.0).strong().color(ACCENT));
+
+                                ui.add_space(16.0);
+                                if ui.button("Open an image  ↗").clicked() {
+                                    self.action(Action::Open, ui.ctx());
+                                }
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("or drop one anywhere · right-click for tools")
+                                        .color(MUTED),
+                                );
+                                ui.add_space(18.0);
+                                ui.label(
+                                    RichText::new("Tab for menus · Ctrl+, for shortcuts")
+                                        .small()
+                                        .color(MUTED),
+                                );
+                            });
+                        },
+                    );
+                    return;
+                }
+                let response = ui.allocate_rect(area, Sense::click_and_drag());
+                response.context_menu(|ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(RichText::new("voir").size(20.0).strong().color(ACCENT));
+                    ui.separator();
+                    self.menus(ui);
+                });
+                let doc = self.doc.as_ref().unwrap();
+                if let (Some(camera), Some(lenses)) = (&mut self.camera, doc.metadata.lenses) {
+                    if let Some(texture) =
+                        self.tiles
+                            .panorama(ui.ctx(), doc.pixels.clone(), (self.id, doc.revision))
+                    {
+                        self.preview = None;
+                        camera.show(ui, &response, texture, lenses);
+                    } else {
+                        ui.put(
+                            Rect::from_center_size(area.center(), Vec2::splat(28.)),
+                            egui::Spinner::new(),
+                        );
+                    }
+                    let button = Rect::from_min_size(
+                        area.left_bottom() + egui::vec2(14., -48.),
+                        egui::vec2(155., 34.),
+                    );
+                    if ui
+                        .put(
+                            button,
+                            egui::Button::new("360°  ·  Flat view")
+                                .shortcut_text(self.shortcut(Action::Panorama))
+                                .fill(Color32::from_black_alpha(185)),
+                        )
+                        .on_hover_text(
+                            "Drag to look around · Wheel to zoom · Double-click to reset",
+                        )
+                        .clicked()
+                    {
+                        self.camera = None;
+                    }
+                    return;
+                }
+                let area = if self.tool == Tool::Ruler {
+                    rulers::canvas(area)
+                } else {
+                    area
+                };
+                let size = Vec2::new(
+                    doc.pixels.image.width() as f32,
+                    doc.pixels.image.height() as f32,
+                );
+                if self.fit {
+                    self.zoom = navigation::fit(area, size).min(1.);
+                }
+                if response.hovered() && self.pending.is_none() && !self.loading {
+                    let ((factor, scroll), pointer, delta, pan_key) = ui.input(|i| {
+                        (
+                            navigation::motion(i, area),
+                            i.pointer.hover_pos(),
+                            i.pointer.delta(),
+                            i.key_down(egui::Key::Space)
+                                || i.pointer.button_down(egui::PointerButton::Middle),
+                        )
+                    });
+                    if factor != 1. {
+                        let old = self.zoom;
+                        self.zoom = (old * factor).clamp(0.001, 128.);
+                        self.fit = false;
+                        if let Some(pointer) = pointer {
+                            self.pan +=
+                                (pointer - area.center() - self.pan) * (1. - self.zoom / old);
+                        }
+                    }
+                    if scroll != Vec2::ZERO {
+                        self.pan += scroll;
+                        self.fit = false;
+                    }
+                    if pan_key {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if ui.input(|i| i.pointer.any_down()) {
+                            self.pan += delta;
+                            self.fit = false;
+                        }
+                    }
+                }
+                let image_rect = Rect::from_center_size(area.center() + self.pan, size * self.zoom);
+                let painter = ui.painter_at(area);
+                // A restrained checkerboard communicates alpha without stealing attention.
+                let visible = image_rect.intersect(area);
+                if self.view.checkerboard && doc.pixels.has_alpha && visible.is_positive() {
+                    painter.rect_filled(visible, 0, Color32::from_gray(37));
+                    let cell = 16.0;
+                    for y in 0..(visible.height() / cell).ceil() as i32 {
+                        for x in 0..(visible.width() / cell).ceil() as i32 {
+                            if (x + y) % 2 == 0 {
+                                painter.rect_filled(
+                                    Rect::from_min_size(
+                                        visible.min + Vec2::new(x as f32 * cell, y as f32 * cell),
+                                        Vec2::splat(cell),
+                                    )
+                                    .intersect(visible),
+                                    0,
+                                    Color32::from_gray(43),
+                                );
+                            }
+                        }
+                    }
+                }
+                self.tiles.paint(
+                    ui.ctx(),
+                    &painter,
+                    image_rect,
+                    area,
+                    doc.pixels.clone(),
+                    (self.id, doc.revision),
+                );
+                if self.tiles.overview().is_some() {
+                    self.preview = None;
+                } else if let Some(texture) = &self.preview {
+                    painter.image(
+                        texture.id(),
+                        image_rect,
+                        Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.)),
+                        Color32::WHITE,
+                    );
+                }
+                let to_pixel = |p: Pos2| {
+                    Pos2::new(
+                        ((p.x - image_rect.min.x) / self.zoom).clamp(0.0, size.x),
+                        ((p.y - image_rect.min.y) / self.zoom).clamp(0.0, size.y),
+                    )
+                };
+                let from_pixel = |p: Pos2| image_rect.min + p.to_vec2() * self.zoom;
+                let panning = ui.input(|i| {
+                    i.key_down(egui::Key::Space)
+                        || i.pointer.button_down(egui::PointerButton::Middle)
+                });
+                let interactive = self.editable() && !panning;
+                let guiding = self.tool == Tool::Ruler
+                    && self
+                        .rulers
+                        .show(ui, &response, image_rect, self.zoom, interactive);
+                if matches!(self.tool, Tool::Ruler | Tool::Crop)
+                    && interactive
+                    && !guiding
+                    && (response.hovered() || response.dragged())
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                    if response.drag_started_by(egui::PointerButton::Primary)
+                        && let Some(p) = ui
+                            .input(|i| i.pointer.press_origin())
+                            .filter(|p| visible.contains(*p))
+                    {
+                        self.start = Some(to_pixel(p));
+                        self.end = self.start;
+                    }
+                    if response.dragged_by(egui::PointerButton::Primary)
+                        && self.start.is_some()
+                        && let Some(p) = response.interact_pointer_pos()
+                    {
+                        self.end = Some(to_pixel(p));
+                    }
+                }
+                if let (Some(a), Some(b)) = (self.start, self.end) {
+                    match self.tool {
+                        Tool::Crop => {
+                            painter.rect_stroke(
+                                Rect::from_two_pos(from_pixel(a), from_pixel(b)),
+                                0,
+                                Stroke::new(1.5_f32, ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        Tool::Ruler => {
+                            painter.line_segment(
+                                [from_pixel(a), from_pixel(b)],
+                                Stroke::new(1.5_f32, ACCENT),
+                            );
+                            let d = b - a;
+                            rulers::label(
+                                &painter,
+                                from_pixel(b),
+                                format!(
+                                    "{:.1} px · {:.1}°   Δx {:.0}  Δy {:.0}",
+                                    d.length(),
+                                    d.y.atan2(d.x).to_degrees(),
+                                    d.x,
+                                    d.y
+                                ),
+                                ACCENT,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                if self.view.minimap
+                    && let Some(texture) = self.tiles.overview()
+                    && let Some(pan) = navigation::minimap(ui, area, image_rect, texture)
+                {
+                    self.pan = pan;
+                    self.fit = false;
+                    ui.ctx().request_repaint();
+                }
+                if self.picker.canvas(
+                    ui,
+                    &response,
+                    &doc.pixels.image,
+                    image_rect,
+                    interactive && self.tool == Tool::Picker,
+                ) {
+                    self.status = "Color saved and copied".into();
+                }
+            });
+    }
+    fn windows(&mut self, ctx: &egui::Context) {
+        if self.adjustments {
+            let mut open = true;
+            egui::Window::new("Brightness / contrast")
+                .open(&mut open)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.add(egui::Slider::new(&mut self.brightness, -100..=100).text("Brightness"));
+                    ui.add(egui::Slider::new(&mut self.contrast, -100.0..=100.0).text("Contrast"));
+                    ui.add_enabled_ui(self.editable(), |ui| {
+                        if ui.button("Apply brightness").clicked() {
+                            self.edit(Edit::Brightness(self.brightness));
+                            self.brightness = 0;
+                        }
+                        if ui.button("Apply contrast").clicked() {
+                            self.edit(Edit::Contrast(self.contrast));
+                            self.contrast = 0.0;
+                        }
+                    });
+                });
+            self.adjustments = open;
+        }
+        if self.resize {
+            let mut open = true;
+            egui::Window::new("Resize image")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    let Some(doc) = &self.doc else {
+                        return;
+                    };
+                    let (w, h) = doc.pixels.image.dimensions();
+                    let aspect = w as f32 / h as f32;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(!self.resize_percent, "Pixels")
+                            .clicked()
+                            && self.resize_percent
+                        {
+                            self.resize_width *= w as f32 / 100.0;
+                            self.resize_height *= h as f32 / 100.0;
+                            self.resize_percent = false;
+                        }
+                        if ui
+                            .selectable_label(self.resize_percent, "Percentage")
+                            .clicked()
+                            && !self.resize_percent
+                        {
+                            self.resize_width *= 100.0 / w as f32;
+                            self.resize_height *= 100.0 / h as f32;
+                            self.resize_percent = true;
+                        }
+                    });
+                    let max = if self.resize_percent {
+                        10000.0
+                    } else {
+                        131072.0
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Width");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.resize_width)
+                                    .range(0.01..=max)
+                                    .speed(1.0),
+                            )
+                            .changed()
+                            && self.lock_aspect
+                        {
+                            self.resize_height = if self.resize_percent {
+                                self.resize_width
+                            } else {
+                                self.resize_width / aspect
+                            };
+                        }
+                        ui.label("Height");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.resize_height)
+                                    .range(0.01..=max)
+                                    .speed(1.0),
+                            )
+                            .changed()
+                            && self.lock_aspect
+                        {
+                            self.resize_width = if self.resize_percent {
+                                self.resize_height
+                            } else {
+                                self.resize_height * aspect
+                            };
+                        }
+                    });
+                    ui.checkbox(&mut self.lock_aspect, "Keep proportions");
+                    let new_w = (self.resize_width
+                        * if self.resize_percent {
+                            w as f32 / 100.0
+                        } else {
+                            1.0
+                        })
+                    .round() as u32;
+                    let new_h = (self.resize_height
+                        * if self.resize_percent {
+                            h as f32 / 100.0
+                        } else {
+                            1.0
+                        })
+                    .round() as u32;
+                    ui.label(format!("{w} × {h} → {new_w} × {new_h} · Lanczos3"));
+                    let valid = voir::imaging::validate_size(new_w, new_h);
+                    if let Err(e) = &valid {
+                        ui.colored_label(Color32::LIGHT_RED, e);
+                    }
+                    if ui
+                        .add_enabled(
+                            valid.is_ok() && self.editable(),
+                            egui::Button::new("Resize"),
+                        )
+                        .clicked()
+                    {
+                        self.edit(Edit::Resize(new_w, new_h));
+                        self.resize = false;
+                    }
+                });
+            self.resize &= open;
+        }
+        if self.export {
+            let mut open = true;
+            egui::Window::new("Save as / convert").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label(RichText::new("A new file. Your choice of format.").size(17.0)); ui.add_space(10.0);
+                ui.add_enabled_ui(!self.dialog && !self.saving && self.export_target.is_none(), |ui| {
+                egui::ComboBox::from_label("Format").selected_text(self.output_codec().extension().to_uppercase()).show_ui(ui, |ui| {
+                    for (index, codec) in self.backend.registry.codecs().iter().enumerate().filter(|(_, c)| c.encode.is_some()) { ui.selectable_value(&mut self.export_codec, index, codec.name); }
+                });
+                if self.output_codec().quality { ui.add(egui::Slider::new(&mut self.quality, 1..=100).text("Quality")); }
+                if self.output_codec().optimize { ui.checkbox(&mut self.optimize, "Smaller file · slower encoding"); }
+                });
+                ui.label(RichText::new("Exports contain pixels only; source EXIF/ICC tags are not copied.\nJPEG flattens transparency onto white. GIF exports a still frame.").small().color(MUTED));
+                if self.camera.is_some() {ui.label("Exports keep the flat lens layout.");}
+                if self.saving { ui.spinner(); ui.label("Writing safely…"); }
+                if ui.add_enabled(!self.saving && !self.dialog && self.export_target.is_none() && self.doc.is_some(), egui::Button::new(RichText::new("Choose destination  ↗").color(ACCENT))).clicked() {
+                    let stem = self.doc.as_ref().and_then(|d| d.path.file_stem()).unwrap_or_default().to_string_lossy();
+                    self.dialog = true;
+                    self.backend.save_dialog(format!("{stem}.{}", self.output_codec().extension()), self.output_codec().extension());
+                }
+            });
+            if !self.dialog && !self.saving {
+                self.export &= open;
+            }
+        }
+        if self.settings {
+            let mut open = true;
+            egui::Window::new("Keyboard shortcuts")
+                .open(&mut open)
+                .default_width(460.0)
+                .show(ctx, |ui| {
+                    ui.label("Click a binding, then press a key combination.");
+                    ui.label(
+                        RichText::new(
+                            "Wheel to zoom · Shift for horizontal pan · Ctrl for vertical pan\nSpace + drag or middle-drag to pan",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(480.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("bindings")
+                                .num_columns(2)
+                                .spacing([24.0, 8.0])
+                                .show(ui, |ui| {
+                                    for binding in &self.bindings {
+                                        ui.label(binding.action.label());
+                                        let label = if self.capture == Some(binding.action) {
+                                            "Press a shortcut…".into()
+                                        } else {
+                                            binding.text()
+                                        };
+                                        if ui.button(label).clicked() {
+                                            self.capture = Some(binding.action);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                    if ui.button("Reset defaults").clicked() {
+                        self.bindings = shortcuts::defaults();
+                        self.capture = None;
+                    }
+                });
+            self.settings = open;
+            if !open {
+                self.capture = None;
+            }
+        }
+        if self.pending.is_some()
+            && !self.export
+            && !self.saving
+            && !self.editing
+            && !self.dialog
+            && self.export_target.is_none()
+        {
+            use egui::Key;
+            let prompt = egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
+                ui.heading("Keep your changes?");
+                ui.label("The image has unsaved edits.");
+                ui.horizontal(|ui| {
+                    [
+                        (Key::S, ui.button("Save as… (S)")),
+                        (Key::D, ui.button("Discard (D)")),
+                        (Key::C, ui.button("Cancel (C)")),
+                    ]
+                    .into_iter()
+                    .find_map(|(key, button)| button.clicked().then_some(key))
+                })
+                .inner
+            });
+            // Ignore held keys and the keystroke that first opened the prompt.
+            let choice = prompt.inner.or_else(|| {
+                if !prompt.is_top_modal || prompt.any_popup_open {
+                    return None;
+                }
+                ctx.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::Key {
+                            key: key @ (Key::S | Key::D | Key::C),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if modifiers.is_none() => Some(*key),
+                        _ => None,
+                    })
+                })
+            });
+            match choice {
+                Some(Key::S) => {
+                    self.exit_after_save = true;
+                    self.export = true;
+                }
+                Some(Key::D) => {
+                    self.exit_after_save = false;
+                    if let Some(pending) = self.pending.take() {
+                        self.perform(pending, ctx);
+                    }
+                }
+                Some(Key::C) => {
+                    self.pending = None;
+                    self.exit_after_save = false;
+                }
+                _ => {}
+            }
+        }
+        if self.export_target.is_some() {
+            egui::Modal::new(egui::Id::new("overwrite")).show(ctx, |ui| {
+                ui.heading("Replace existing file?");
+                ui.label(self.export_target.as_ref().unwrap().display().to_string());
+                ui.horizontal(|ui| {
+                    if ui.button("Replace").clicked() {
+                        let path = self.export_target.take().unwrap();
+                        self.save_to(path, true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.export_target = None;
+                        self.exit_after_save = false;
+                    }
+                });
+            });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wayland_input(&mut self, input: &mut egui::RawInput, uris: std::io::Result<String>) {
+        match uris.and_then(|list| dropped_path(&list)) {
+            Ok(path) => input.dropped_files.push(egui::DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            }),
+            Err(e) => self.error = Some(format!("Wayland file drop failed: {e}")),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn dropped_path(list: &str) -> std::io::Result<PathBuf> {
+    let path = list
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter(|line| line.starts_with("file:/") && !line.contains(char::is_control))
+        .and_then(|line| url::Url::parse(line).ok())
+        .filter(|url| url.query().is_none() && url.fragment().is_none())
+        .and_then(|url| url.to_file_path().ok())
+        .filter(|p| p.is_absolute() && !p.as_os_str().as_encoded_bytes().contains(&0));
+    path.ok_or_else(|| std::io::Error::other("Expected a local file URI"))
+}
+
+impl eframe::App for Voir {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.view.transparent {
+            [0.; 4]
+        } else {
+            Color32::from_rgb(13, 15, 18).to_normalized_gamma_f32()
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A drop can arrive while the file manager still obscures the window.
+        // eframe runs logic even on frames where it skips ui.
+        self.events(ctx);
+        if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+            self.request(Pending::Open(path), ctx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(uris) = self.wayland_dnd.as_ref().and_then(|dnd| dnd.take()) {
+            self.wayland_input(input, uris);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request(Pending::Close, &ctx);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu.sync(&self.bindings);
+            let actions: Vec<_> = self.native_menu.actions().collect();
+            for action in actions {
+                self.action(action, &ctx);
+            }
+        }
+        let menu_handled = self.capture.is_none() && self.menu_input(&ctx);
+        if let Some(action) = self.capture
+            && self.pending.is_none()
+        {
+            if let Some((key, modifiers)) = ctx.input(|i| {
+                i.events.iter().find_map(|e| {
+                    if let egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = e
+                    {
+                        Some((*key, *modifiers))
+                    } else {
+                        None
+                    }
+                })
+            }) {
+                if key != egui::Key::Escape {
+                    // Swap collisions so every action remains reachable.
+                    let old = self.bindings.iter().find(|b| b.action == action).cloned();
+                    if let Some(other) = self
+                        .bindings
+                        .iter_mut()
+                        .find(|b| b.action != action && b.matches(key, modifiers))
+                        && let Some(old) = old
+                    {
+                        other.key = old.key;
+                        other.command = old.command;
+                        other.shift = old.shift;
+                        other.alt = old.alt;
+                    }
+                    if let Some(b) = self.bindings.iter_mut().find(|b| b.action == action) {
+                        b.key = key.name().into();
+                        b.command = modifiers.command;
+                        b.shift = modifiers.shift;
+                        b.alt = modifiers.alt;
+                    }
+                }
+                self.capture = None;
+            }
+        } else if !menu_handled
+            && let Some(action) = shortcuts::pressed(&ctx, &self.bindings)
+            && (!ctx.egui_wants_keyboard_input()
+                || (matches!(action, Action::Overview | Action::Exif)
+                    && ctx.input(|i| i.modifiers.command)
+                    && inspector::search_lost_focus(&ctx)))
+            && action != Action::Interface
+            && !(action == Action::Close && self.metadata && inspector::search_lost_focus(&ctx))
+        {
+            self.menu = None;
+            self.action(action, &ctx);
+        }
+        let title = self.doc.as_ref().map_or_else(
+            || "voir".into(),
+            |d| {
+                format!(
+                    "{}{} — voir",
+                    if d.dirty() { "● " } else { "" },
+                    d.path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            },
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if self.menu.is_some() {
+            self.footer(ui);
+            self.menu_bar(ui);
+        }
+        if let Some(error) = &self.error.clone() {
+            egui::Panel::top("error").show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.error = None;
+                    }
+                });
+            });
+        }
+        self.inspector(ui);
+        self.canvas(ui);
+        self.windows(&ctx);
+    }
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "shortcuts", &self.bindings);
+        eframe::set_value(storage, "view", &self.view);
+        eframe::set_value(storage, "saved_colors", &self.picker.saved);
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    fn app() -> (egui::Context, Voir) {
+        let ctx = egui::Context::default();
+        let app = Voir::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        (ctx, app)
+    }
+    #[test]
+    fn inspector_shortcuts_select_pages_and_view_toggles_are_independent() {
+        use eframe::App;
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = app();
+        let press = |app: &mut Voir, key, modifiers| {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
+        };
+        press(&mut app, Key::E, Modifiers::COMMAND);
+        assert!(app.metadata && app.details.page == inspector::Page::Exif);
+        press(&mut app, Key::M, Modifiers::COMMAND);
+        assert!(app.metadata && app.details.page == inspector::Page::Overview);
+        assert!(app.view.minimap && app.view.checkerboard && !app.view.transparent);
+        press(&mut app, Key::M, Modifiers::NONE);
+        assert!(!app.view.minimap && app.metadata);
+        press(&mut app, Key::T, Modifiers::NONE);
+        assert!(app.view.checkerboard && app.view.transparent);
+        press(&mut app, Key::B, Modifiers::NONE);
+        assert!(!app.view.checkerboard && app.view.transparent);
+        assert_eq!(app.clear_color(&egui::Visuals::dark())[3], 0.);
+    }
+
+    #[test]
+    fn wheel_anchors_zoom_and_modifiers_only_pan() {
+        use egui::{Event, Modifiers, vec2};
+        let (ctx, mut app) = app();
+        let pixels = voir::imaging::Pixels::new(image::RgbaImage::new(200, 200));
+        app.doc = Some(Document::new(
+            "test.png".into(),
+            pixels.into(),
+            Default::default(),
+        ));
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800., 600.));
+        let offset = vec2(45., 50.);
+        let frame = |app: &mut Voir, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.canvas(ui));
+        };
+        let wheel = |modifiers| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0., 1.),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+        };
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(screen.center() + offset)],
+        );
+        frame(&mut app, vec![wheel(Modifiers::NONE)]);
+        assert!(app.zoom > 1. && !app.fit);
+        assert!(((offset - app.pan) / app.zoom - offset).length() < 0.001);
+        let (zoom, pan) = (app.zoom, app.pan);
+        frame(&mut app, vec![wheel(Modifiers::SHIFT)]);
+        assert_eq!(app.pan, pan + vec2(40., 0.));
+        frame(&mut app, vec![wheel(Modifiers::CTRL)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.pan, pan + Vec2::splat(40.));
+        assert_eq!(app.zoom, zoom);
+        frame(&mut app, vec![Event::Zoom(1.5)]);
+        assert_eq!(app.zoom, zoom * 1.5);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_drops_require_a_local_file_and_keep_the_first_path() {
+        let list = "# Files\r\nfile://localhost/tmp/a%20b%23.png\r\nfile:///tmp/c.png\r\n";
+        assert_eq!(dropped_path(list).unwrap(), PathBuf::from("/tmp/a b#.png"));
+        for invalid in [
+            "# no files",
+            "https://example.com/image.png",
+            "file://example.com/image.png",
+            "file:relative.png",
+            "file:///tmp/image%00.png",
+        ] {
+            assert!(dropped_path(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_drop_opens_a_png_even_when_eframe_skips_painting() {
+        use eframe::App;
+        let (ctx, mut app) = app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop #1.png");
+        image::RgbaImage::new(3, 2).save(&path).unwrap();
+        let mut input = egui::RawInput::default();
+        let uri = url::Url::from_file_path(&path).unwrap();
+        app.wayland_input(&mut input, Ok(format!("# test\r\n{uri}\r\n")));
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_ui(input, |ui| app.logic(ui.ctx(), &mut frame));
+        assert_eq!(app.selected.as_ref(), Some(&path));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.loading {
+            assert!(std::time::Instant::now() < deadline, "image load timed out");
+            app.events(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.doc.unwrap().pixels.image.dimensions(), (3, 2));
+    }
+    fn input(
+        app: &mut Voir,
+        ctx: &egui::Context,
+        modifiers: egui::Modifiers,
+        key: Option<egui::Key>,
+    ) {
+        let mut raw = egui::RawInput {
+            modifiers,
+            ..Default::default()
+        };
+        if let Some(key) = key {
+            raw.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+        }
+        let _ = ctx.run_ui(raw, |ui| {
+            app.menu_input(ui.ctx());
+        });
+    }
+    #[test]
+    fn default_canvas_is_clear_and_alt_menu_supports_keyboard_navigation() {
+        let (ctx, mut app) = app();
+        assert!(app.menu.is_none());
+        input(&mut app, &ctx, egui::Modifiers::ALT, None);
+        input(&mut app, &ctx, egui::Modifiers::NONE, None);
+        assert_eq!(app.menu, Some(Menu::default()));
+        input(
+            &mut app,
+            &ctx,
+            egui::Modifiers::NONE,
+            Some(egui::Key::ArrowRight),
+        );
+        input(
+            &mut app,
+            &ctx,
+            egui::Modifiers::NONE,
+            Some(egui::Key::ArrowDown),
+        );
+        assert_eq!(
+            app.menu,
+            Some(Menu {
+                root: 1,
+                row: Some(0)
+            })
+        );
+        input(
+            &mut app,
+            &ctx,
+            egui::Modifiers::NONE,
+            Some(egui::Key::Escape),
+        );
+        assert!(app.menu.is_none());
+        assert!(!app.allow_close);
+        input(&mut app, &ctx, egui::Modifiers::ALT, Some(egui::Key::V));
+        assert_eq!(
+            app.menu,
+            Some(Menu {
+                root: 2,
+                row: Some(0)
+            })
+        );
+    }
+    #[test]
+    fn tab_toggles_the_same_menu_as_alt_even_with_focus_or_a_dropdown() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = app();
+        let press = |app: &mut Voir, key| {
+            input(app, &ctx, Modifiers::NONE, Some(key));
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                        repeat: false,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    app.menu_input(ui.ctx());
+                    if app.menu.is_some() {
+                        app.menu_bar(ui);
+                    }
+                },
+            );
+        };
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("other-control")));
+        press(&mut app, Key::Tab);
+        assert_eq!(app.menu, Some(Menu::default()));
+        assert!(!ctx.egui_wants_keyboard_input());
+        press(&mut app, Key::ArrowDown);
+        assert_eq!(app.menu.as_ref().unwrap().row, Some(0));
+        press(&mut app, Key::Tab);
+        assert!(app.menu.is_none());
+        input(&mut app, &ctx, Modifiers::ALT, None);
+        input(&mut app, &ctx, Modifiers::NONE, None);
+        assert_eq!(app.menu, Some(Menu::default()));
+        press(&mut app, Key::Tab);
+        assert!(app.menu.is_none());
+        app.resize = true;
+        press(&mut app, Key::Tab);
+        assert!(app.menu.is_none());
+    }
+    #[test]
+    fn unsaved_prompt_uses_plain_keys_once_and_only_while_visible() {
+        use eframe::App;
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = app();
+        let pixels = std::sync::Arc::new(voir::imaging::Pixels::new(image::RgbaImage::new(2, 2)));
+        let mut doc = Document::new("edited.png".into(), pixels.clone(), Default::default());
+        doc.edit(pixels);
+        app.doc = Some(doc);
+        let frame = |app: &mut Voir, key: Option<Key>, modifiers, pressed| {
+            let input = egui::RawInput {
+                modifiers,
+                events: key
+                    .into_iter()
+                    .map(|key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        modifiers,
+                        repeat: false,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
+        };
+        let show = |app: &mut Voir| {
+            app.request(Pending::Close, &ctx);
+            frame(app, None, Modifiers::NONE, false);
+        };
+        show(&mut app);
+        frame(&mut app, Some(Key::D), Modifiers::COMMAND, true);
+        frame(&mut app, Some(Key::D), Modifiers::NONE, true);
+        assert!(!app.allow_close && app.pending.is_some());
+        frame(&mut app, Some(Key::D), Modifiers::NONE, false);
+        frame(&mut app, Some(Key::C), Modifiers::NONE, true);
+        assert!(app.pending.is_none() && app.doc.as_ref().unwrap().dirty());
+        show(&mut app);
+        frame(&mut app, Some(Key::S), Modifiers::NONE, true);
+        assert!(app.export && app.exit_after_save && app.pending.is_some());
+        frame(&mut app, Some(Key::D), Modifiers::NONE, true);
+        assert!(!app.allow_close);
+        frame(&mut app, Some(Key::D), Modifiers::NONE, false);
+        app.export = false;
+        frame(&mut app, None, Modifiers::NONE, false);
+        frame(&mut app, Some(Key::D), Modifiers::NONE, true);
+        assert!(app.allow_close && app.pending.is_none());
+    }
+    #[test]
+    fn dirty_navigation_and_close_wait_for_a_decision() {
+        let (ctx, mut app) = app();
+        let pixels = std::sync::Arc::new(voir::imaging::Pixels::new(image::RgbaImage::new(2, 2)));
+        let mut doc = Document::new("original.png".into(), pixels.clone(), Default::default());
+        doc.edit(pixels);
+        app.doc = Some(doc);
+        app.request(Pending::Open("next.png".into()), &ctx);
+        assert!(matches!(app.pending, Some(Pending::Open(_))));
+        assert!(!app.loading);
+        assert_eq!(
+            app.doc.as_ref().unwrap().path,
+            PathBuf::from("original.png")
+        );
+        app.pending = None;
+        app.request(Pending::Close, &ctx);
+        assert!(matches!(app.pending, Some(Pending::Close)));
+        assert!(!app.allow_close);
+        app.pending = None;
+        app.doc.as_mut().unwrap().undo();
+        app.request(Pending::Close, &ctx);
+        assert!(app.allow_close);
+    }
+}
