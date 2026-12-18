@@ -1,7 +1,7 @@
 # Release: build auditable binaries, extract the SBOM from each, package a tarball per target
 # plus .deb and AppImage for glibc targets, attest every downloadable file individually
 # (except on pull requests), publish a GitHub Release on version tags, and the signed apt
-# repository to GitHub Pages on stable tags (through pages.yml).
+# repository to GitHub Pages on stable tags (by dispatching pages.yml).
 # workflow_dispatch and pull requests build and upload workflow artifacts only.
 name: Release
 
@@ -209,10 +209,11 @@ jobs:
     name: publish apt repository
     if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
     needs: release
+    runs-on: ubuntu-24.04
     permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/pages.yml
-    with:
-      tag: ${{ github.ref_name }}
+      actions: write
+    steps:
+      - name: Start the Pages workflow for this release
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
