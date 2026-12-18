@@ -107,12 +107,22 @@ pub fn load_standard(path: &Path, preview: Preview<'_>) -> Result<Loaded, String
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     let format = reader.format().ok_or("Unknown image format")?;
-    from_decoder(
+    let mut loaded = from_decoder(
         reader.into_decoder().map_err(|e| e.to_string())?,
         &format!("{format:?}").to_uppercase(),
         format.to_mime_type(),
         preview,
-    )
+    )?;
+    // `image` hides PNG text chunks, so read the header again. Text metadata is best-effort.
+    // shortcut: read_info stops at the first IDAT, so text chunks after image data are missed; scan the whole file if a generator writes them there.
+    if format == image::ImageFormat::Png
+        && let Ok(png) = File::open(path)
+            .map_err(png::DecodingError::from)
+            .and_then(|file| png::Decoder::new(BufReader::new(file)).read_info())
+    {
+        loaded.metadata.read_png_text(png.info());
+    }
+    Ok(loaded)
 }
 pub fn load_jxl(path: &Path, preview: Preview<'_>) -> Result<Loaded, String> {
     from_decoder(

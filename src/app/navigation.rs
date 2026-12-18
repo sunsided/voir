@@ -1,9 +1,12 @@
 use super::ACCENT;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, Vec2, emath::RectTransform, vec2};
 
+/// Space kept free around an image fitted to the canvas.
+pub(super) const FIT_MARGIN: Vec2 = vec2(64., 80.);
+
 pub(super) fn fit(area: Rect, size: Vec2) -> f32 {
-    ((area.width() - 64.) / size.x)
-        .min((area.height() - 80.) / size.y)
+    ((area.width() - FIT_MARGIN.x) / size.x)
+        .min((area.height() - FIT_MARGIN.y) / size.y)
         .max(0.001)
 }
 

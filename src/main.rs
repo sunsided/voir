@@ -30,7 +30,7 @@ fn main() -> eframe::Result {
             // wgpu chooses the surface alpha mode once, when creating the window.
             .with_transparent(true)
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([640.0, 440.0])
+            .with_min_inner_size(app::MIN_WINDOW)
             .with_drag_and_drop(true),
         ..Default::default()
     };
