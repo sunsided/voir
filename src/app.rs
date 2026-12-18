@@ -14,6 +14,8 @@ use voir::{
 
 const ACCENT: Color32 = Color32::from_rgb(204, 245, 112);
 const MUTED: Color32 = Color32::from_rgb(136, 144, 153);
+/// voir's version as shown in the interface, for example `v0.2.0`.
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     View,
@@ -1003,6 +1005,7 @@ impl Voir {
                                         .small()
                                         .color(MUTED),
                                 );
+                                ui.label(RichText::new(VERSION).small().color(MUTED));
                             });
                         },
                     );
@@ -1011,7 +1014,10 @@ impl Voir {
                 let response = ui.allocate_rect(area, Sense::click_and_drag());
                 response.context_menu(|ui| {
                     ui.set_min_width(220.0);
-                    ui.label(RichText::new("voir").size(20.0).strong().color(ACCENT));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("voir").size(20.0).strong().color(ACCENT));
+                        ui.label(RichText::new(VERSION).small().color(MUTED));
+                    });
                     ui.separator();
                     self.menus(ui);
                 });
