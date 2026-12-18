@@ -5,5 +5,6 @@ pub mod document;
 pub mod imaging;
 pub mod insta;
 pub mod metadata;
+pub mod retro;
 pub mod tiles;
 pub mod worker;

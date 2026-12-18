@@ -52,6 +52,7 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+R | Resize in pixels or percent, optional aspect lock |
 | Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
 | Ctrl+H | RGB histogram |
+| Ctrl+P | Palette page for indexed images (PCX, IFF, Stundenglas, Koala): palette, original pixel aspect, index view and palette cycling |
 | Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB or Oklab, over the image's histogram. Applying is one undo step. |
 | Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
 | M | Toggle the zoom minimap |
@@ -111,6 +112,15 @@ If the source has valid EXIF GPS coordinates, Overview marks them on an offline 
 ## Formats and extension seam
 
 The viewer opens PNG, JPEG, JPEG XL, WebP, AVIF, GIF, TIFF, BMP, TGA, HDR, OpenEXR, ICO, Netpbm, QOI, DDS, Farbfeld and JPEG-based Insta360 INSP stills within the underlying decoders' supported variants.
+
+Indexed images from DOS, Amiga and C64 programs open read-only and keep their palette indices:
+
+- PCX (ZSoft): 256-color VGA, 16-color EGA planes, and 1-, 2- and 4-bit images;
+- IFF ILBM and PBM (Deluxe Paint, `.lbm`, `.iff`, `.ilbm`), including Extra-Half-Brite, mask planes and `CRNG` color cycling ranges. HAM pictures are not supported;
+- *Das Stundenglas* room pictures (`BILDnn.BLD`), with the day and night palettes from a `PALETTEN.BIN` file in the same folder;
+- Koala Painter multicolor bitmaps for the C64 (`.koa`, `.kla`), with the Pepto and Colodore palettes from VICE.
+
+Their Palette page (Ctrl+P) chooses the palette, stretches rows to the original screen's pixel aspect, and shows indices as gray levels. Each change is one undo step, so saving writes what is shown. For files with color cycling ranges it plays the cycling, with a speed control and a toggle per range. Cycling is a display effect, so saving writes the unanimated image.
 
 Photoshop PSD and PSB files open read-only using the saved composite, including transparency. If the file lacks a composite, save it in Photoshop with **Maximize Compatibility** enabled. Individual layers are unavailable. Decoded composite channels are limited to 1 GiB.
 

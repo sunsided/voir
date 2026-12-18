@@ -15,6 +15,8 @@ pub enum Action {
     Adjust,
     /// Open the Curves dialog.
     Curves,
+    /// Show or hide the Palette page for indexed images.
+    Palette,
     FlipH,
     FlipV,
     Left,
@@ -67,6 +69,7 @@ impl Action {
             Self::Invert => "Invert colors",
             Self::Adjust => "Brightness / contrast…",
             Self::Curves => "Curves…",
+            Self::Palette => "Palette and display…",
             Self::FlipH => "Flip horizontally",
             Self::FlipV => "Flip vertically",
             Self::Left => "Rotate left",
@@ -200,6 +203,7 @@ pub fn defaults() -> Vec<Binding> {
         (Invert, Key::I, true, true),
         (Adjust, Key::B, true, false),
         (Curves, Key::K, true, false),
+        (Palette, Key::P, true, false),
     ]
     .into_iter()
     .map(|(a, k, c, s)| Binding::new(a, k, c, s))
@@ -274,6 +278,7 @@ pub const MENUS: &[(&str, Key, &[Action])] = &[
             Action::ChannelAlpha,
             Action::ChannelLuminance,
             Action::ChannelTint,
+            Action::Palette,
             Action::Fullscreen,
             Action::Interface,
         ],

@@ -3,6 +3,7 @@ mod inspector;
 mod navigation;
 mod panorama;
 mod picker;
+mod retro;
 mod rulers;
 use crate::shortcuts::{self, Action, Binding};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -160,6 +161,8 @@ pub struct Voir {
     contrast: f32,
     /// The open Curves dialog, if any.
     curves: Option<curves::Dialog>,
+    /// The Palette page of the open indexed image, if it is one.
+    retro: Option<retro::Page>,
 }
 
 impl Voir {
@@ -271,6 +274,7 @@ impl Voir {
             brightness: 0,
             contrast: 0.0,
             curves: None,
+            retro: None,
         };
         if let Some(path) = path {
             app.open(path);
@@ -373,6 +377,15 @@ impl Voir {
         }
     }
 
+    /// Makes `pixels` the document's next revision, as one undo step.
+    fn record(&mut self, ctx: &egui::Context, pixels: std::sync::Arc<voir::imaging::Pixels>) {
+        if let Some(doc) = &mut self.doc {
+            doc.edit(pixels);
+        }
+        self.refresh_texture(ctx);
+        self.status = "Edited · original file untouched".into();
+    }
+
     fn refresh_texture(&mut self, _ctx: &egui::Context) {
         self.tiles.clear();
         self.camera = None;
@@ -397,6 +410,7 @@ impl Voir {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
                             self.fit_window = self.doc.is_none();
+                            self.retro = loaded.indexed.map(retro::Page::new);
                             self.doc = Some(Document::new(path, loaded.pixels, loaded.metadata));
                             self.refresh_texture(ctx);
                             if spherical {
@@ -423,13 +437,7 @@ impl Voir {
                 Event::Edited(id, result) if id == self.id => {
                     self.editing = false;
                     match result {
-                        Ok(pixels) => {
-                            if let Some(doc) = &mut self.doc {
-                                doc.edit(pixels);
-                            }
-                            self.refresh_texture(ctx);
-                            self.status = "Edited · original file untouched".into();
-                        }
+                        Ok(pixels) => self.record(ctx, pixels),
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -598,6 +606,11 @@ impl Voir {
             Action::Grayscale => self.edit(Edit::Grayscale),
             Action::Invert => self.edit(Edit::Invert),
             Action::Adjust => self.adjustments = true,
+            Action::Palette => {
+                if let Some(page) = &mut self.retro {
+                    page.open = !page.open;
+                }
+            }
             Action::Curves if self.doc.is_some() => {
                 self.curves.get_or_insert_with(curves::Dialog::new);
             }
@@ -1189,8 +1202,18 @@ impl Voir {
                         Color32::WHITE,
                     );
                 }
-                // The curves preview covers the tiles, so dragging never invalidates them.
-                if let Some(preview) = self.curves.as_ref().and_then(curves::Dialog::preview) {
+                // Previews cover the tiles, so dragging or animating never invalidates them.
+                let revision = doc.revision;
+                let cycling = self
+                    .retro
+                    .as_mut()
+                    .and_then(|page| page.overlay(ui.ctx(), revision));
+                if let Some(preview) = self
+                    .curves
+                    .as_ref()
+                    .and_then(curves::Dialog::preview)
+                    .or(cycling)
+                {
                     let full = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.));
                     painter.rect_filled(image_rect.intersect(area), 0, Color32::from_gray(37));
                     painter.image(preview, image_rect, full, Color32::WHITE);
