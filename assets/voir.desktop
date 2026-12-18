@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=voir
+GenericName=Image Viewer
+Comment=A quiet, fast image viewer
+Exec=voir %f
+TryExec=voir
+Icon=voir
+Terminal=false
+StartupNotify=true
+StartupWMClass=voir
+Categories=Graphics;Viewer;2DGraphics;RasterGraphics;
+Keywords=image;photo;picture;viewer;exif;raw;
+# Keep in sync with the decoders in src/codecs.rs; only types known to shared-mime-info.
+MimeType=image/png;image/jpeg;image/jxl;image/webp;image/avif;image/gif;image/tiff;image/bmp;image/x-tga;image/x-exr;image/vnd.microsoft.icon;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/qoi;image/x-dds;image/x-nikon-nef;image/x-nikon-nrw;image/x-adobe-dng;image/x-sony-arw;image/x-canon-cr2;image/vnd.adobe.photoshop;
