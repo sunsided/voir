@@ -25,6 +25,8 @@ permissions: {}
 env:
   CARGO_TERM_COLOR: always
   AUDITABLE2CDX_VERSION: 0.1.2
+  CARGO_AUDITABLE_VERSION: 0.7.8
+  CARGO_DEB_VERSION: 3.8.0
   APPIMAGETOOL_VERSION: 1.9.1
   APPIMAGE_RUNTIME_VERSION: '20251108'
   ALPINE_IMAGE: alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
@@ -94,7 +96,7 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         if: ${{ !matrix.musl }}
         with:
-          tool: cargo-auditable,cargo-deb
+          tool: cargo-auditable@${{ env.CARGO_AUDITABLE_VERSION }},cargo-deb@${{ env.CARGO_DEB_VERSION }}
       - name: Build (cargo auditable embeds the dependency tree)
         if: ${{ !matrix.musl }}
         run: cargo auditable build --release --locked --target "$TARGET"
@@ -122,11 +124,11 @@ jobs:
       - name: Build in Alpine (cargo auditable, dynamic musl)
         if: ${{ matrix.musl }}
         run: |
-          docker run --rm -v "$PWD:/src" -w /src -e TARGET "$ALPINE_IMAGE" sh -euc '
+          docker run --rm -v "$PWD:/src" -w /src -e TARGET -e CARGO_AUDITABLE_VERSION "$ALPINE_IMAGE" sh -euc '
             apk add --no-cache build-base nasm rustup
             rustup-init -y --profile minimal --default-toolchain stable --target "$TARGET"
             . "$HOME/.cargo/env"
-            cargo install --locked cargo-auditable
+            cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
             RUSTFLAGS="-C target-feature=-crt-static" cargo auditable build --release --locked --target "$TARGET"
           '
         env:
