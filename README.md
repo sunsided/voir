@@ -11,6 +11,20 @@ cargo test
 
 The native application uses wgpu for display and CPU workers for decoding, editing and encoding. `--software` selects a CPU adapter: on Linux install Mesa's Vulkan software driver (lavapipe). A graphics card is not required, but a working window system and graphics API implementation are. Windows and macOS use eframe's native backends; those platforms have not yet been exercised here. Linux file dialogs use the desktop portal.
 
+## Install on Linux
+
+Each [release](https://github.com/sunsided/voir/releases) ships, for x86_64 and aarch64:
+
+- **`.deb`** (Ubuntu 22.04 and newer, Debian): `sudo apt install ./voir_<version>-1_amd64.deb`. Adds voir to the application menu and registers it for common image types. Make it the default in GNOME under *Settings → Apps → Default Apps → Photos*, in KDE under *System Settings → Default Applications*, or with `xdg-mime default voir.desktop image/jpeg image/png`.
+- **AppImage** (any glibc distribution as new as Ubuntu 22.04): `chmod +x voir-<version>-x86_64.AppImage` and run it. An AppImage does not add a menu entry or file associations itself; use an integration tool such as Gear Lever or AppImageLauncher for that.
+- **`tar.gz`** for glibc (`*-linux-gnu`) and for musl distributions such as Alpine (`*-linux-musl`, dynamically linked). On Alpine install the runtime libraries first: `apk add libgcc libxkbcommon wayland-libs-client vulkan-loader`, plus the Mesa Vulkan driver for your GPU (`mesa-vulkan-intel`, `mesa-vulkan-ati`, or `mesa-vulkan-swrast` for software rendering).
+
+Each binary embeds its dependency tree ([cargo auditable](https://github.com/rust-secure-code/cargo-auditable)), so `cargo audit bin voir` works on it. The `.cdx.json` next to each download is the CycloneDX SBOM extracted from that binary. Each downloaded file has its own build provenance attestation:
+
+```sh
+gh attestation verify voir_0.1.0-1_amd64.deb --repo sunsided/voir
+```
+
 ## Controls
 
 | Shortcut | Action |
