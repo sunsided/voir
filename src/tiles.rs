@@ -177,7 +177,7 @@ fn build_region(pixels: &Pixels, key: Key, side: u32, display: Display) -> Tile 
                 } else if display.channel == Channel::Composite {
                     sample_block(img, x, y, scale)
                 } else {
-                    display.color(sample_block(img, x, y, scale).to_srgba_unmultiplied())
+                    display.color(mean_block(img, x, y, scale))
                 };
             }
         });
@@ -229,6 +229,28 @@ fn sample_block(img: &image::RgbaImage, x: u32, y: u32, scale: u32) -> egui::Col
         channel(sums[2]),
         ((sums[3] + count / 2) / count) as u8,
     )
+}
+
+/// Unweighted mean of each channel over a `scale`-sized block, for single-channel views.
+///
+/// Unlike [`sample_block`], alpha does not weight the color channels, so values hidden under
+/// transparent pixels look the same zoomed out as at 100 %.
+fn mean_block(img: &image::RgbaImage, x: u32, y: u32, scale: u32) -> [u8; 4] {
+    let right = (x + scale).min(img.width());
+    let bottom = (y + scale).min(img.height());
+    let mut sums = [0u64; 4];
+    for row in y..bottom {
+        let start = ((row * img.width() + x) * 4) as usize;
+        let end = start + (right - x) as usize * 4;
+        for pixel in img.as_raw()[start..end].as_chunks::<4>().0 {
+            for (sum, &value) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(value);
+            }
+        }
+    }
+
+    let count = u64::from((right - x) * (bottom - y));
+    sums.map(|sum| u8::try_from((sum + count / 2) / count).expect("a mean of u8 values fits in u8"))
 }
 
 // Start with a single whole-image overview. Each finer level covers only
@@ -548,7 +570,8 @@ mod tests {
     }
     #[test]
     fn channel_tiles_cover_downsampled_levels() {
-        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        // Fully transparent, so an alpha-weighted average would turn the color black.
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 0]));
         let pixels = Pixels::new(image);
         let display = Display {
             channel: Channel::Green,
