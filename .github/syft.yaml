@@ -1,0 +1,3 @@
+# Read the dependency tree that cargo auditable embeds in the binary.
+select-catalogers:
+  - "+cargo-auditable-binary-cataloger"
