@@ -19,6 +19,21 @@ Each [release](https://github.com/sunsided/voir/releases) ships, for x86_64 and 
 - **AppImage** (any glibc distribution as new as Ubuntu 22.04): `chmod +x voir-<version>-x86_64.AppImage` and run it. An AppImage does not add a menu entry or file associations itself; use an integration tool such as Gear Lever or AppImageLauncher for that.
 - **`tar.gz`** for glibc (`*-linux-gnu`) and for musl distributions such as Alpine (`*-linux-musl`, dynamically linked). On Alpine install the runtime libraries first: `apk add libgcc libxkbcommon wayland-libs-client vulkan-loader`, plus the Mesa Vulkan driver for your GPU (`mesa-vulkan-intel`, `mesa-vulkan-ati`, or `mesa-vulkan-swrast` for software rendering).
 
+To get updates through apt instead, add the signed apt repository (Ubuntu 22.04 and newer, Debian 12 and newer, amd64 and arm64). It carries the latest stable release:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/voir-archive-keyring.gpg https://sunsided.github.io/voir/voir-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/voir.sources > /dev/null <<'EOF'
+Types: deb
+URIs: https://sunsided.github.io/voir
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/voir-archive-keyring.gpg
+EOF
+sudo apt update && sudo apt install voir
+```
+
 Each binary embeds its dependency tree ([cargo auditable](https://github.com/rust-secure-code/cargo-auditable)), so `cargo audit bin voir` works on it. The `.cdx.json` next to each download is the CycloneDX SBOM extracted from that binary. Each downloaded file has its own build provenance attestation:
 
 ```sh
