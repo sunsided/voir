@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voir · a quiet, fast image viewer</title>
+<meta name="description" content="voir is a quiet, fast image viewer and editor for Linux. Install it from this signed apt repository.">
+<link rel="icon" href="voir.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #16181c; --panel: #1d2025; --well: #0e1013; --line: #2e3239;
+    --text: #e6e8eb; --muted: #889099; --accent: #ccf570;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
+  }
+  main { max-width: 46rem; margin: 0 auto; padding: 4rem 1.5rem 3rem; }
+  header { display: flex; align-items: center; gap: 1.25rem; margin-bottom: 2.5rem; }
+  header img { width: 72px; height: 72px; }
+  h1 { margin: 0; font-size: 2.4rem; line-height: 1.1; letter-spacing: -0.02em; }
+  .tagline { margin: 0.25rem 0 0; color: var(--muted); }
+  h2 { font-size: 1.15rem; margin: 2.5rem 0 0.75rem; }
+  p { margin: 0.5rem 0; }
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  code { font: 0.9em ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", monospace; }
+  p code { white-space: nowrap; }
+  .block { position: relative; }
+  pre {
+    margin: 0.75rem 0; padding: 1rem 1.1rem; overflow-x: auto;
+    background: var(--well); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .copy {
+    position: absolute; top: 0.5rem; right: 0.5rem; padding: 0.3rem 0.7rem;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; font: inherit; font-size: 0.8rem; cursor: pointer;
+  }
+  .copy:hover, .copy:focus-visible { border-color: var(--accent); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1.25rem; margin: 0.75rem 0; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="voir.svg" alt="">
+    <div>
+      <h1>voir</h1>
+      <p class="tagline">A quiet, fast image viewer and editor. Opens a file immediately; no thumbnail crawler.</p>
+    </div>
+  </header>
+
+  <p>This site is voir's signed apt repository for Ubuntu 22.04 and newer and Debian 12 and newer, on amd64 and arm64. It carries the latest stable release, <strong>@VERSION@</strong>. The package adds voir to the application menu and registers it for common image types, so you can make it your default image viewer.</p>
+
+  <h2>Install with apt</h2>
+  <div class="block">
+<pre><code>sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/voir-archive-keyring.gpg https://sunsided.github.io/voir/voir-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/voir.sources &gt; /dev/null &lt;&lt;'EOF'
+Types: deb
+URIs: https://sunsided.github.io/voir
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/voir-archive-keyring.gpg
+EOF
+sudo apt update &amp;&amp; sudo apt install voir</code></pre>
+  </div>
+  <p>Updates then arrive with your regular <code>apt upgrade</code>.</p>
+
+  <h2>Signing key</h2>
+  <p>The repository is signed with this key. After downloading it, compare the fingerprint with <code>gpg --show-keys /etc/apt/keyrings/voir-archive-keyring.gpg</code>.</p>
+  <dl class="facts">
+    <dt>Fingerprint</dt><dd><code>@FINGERPRINT@</code></dd>
+    <dt>Key files</dt><dd><a href="voir-archive-keyring.gpg">voir-archive-keyring.gpg</a> · <a href="voir-archive-keyring.asc">voir-archive-keyring.asc</a></dd>
+  </dl>
+
+  <h2>Other downloads</h2>
+  <p>The <a href="https://github.com/sunsided/voir/releases/latest">latest release</a> also has an AppImage, plain binaries for glibc and musl (Alpine), and a CycloneDX SBOM for each binary. Every file has its own build provenance attestation, which you can check with <code>gh attestation verify &lt;file&gt; --repo sunsided/voir</code>.</p>
+
+  <footer>
+    <a href="https://github.com/sunsided/voir">Source on GitHub</a> · MIT license
+  </footer>
+</main>
+<script>
+  for (const block of document.querySelectorAll(".block")) {
+    const button = document.createElement("button");
+    button.className = "copy";
+    button.type = "button";
+    button.textContent = "Copy";
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(block.querySelector("code").textContent);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select and copy";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    });
+    block.append(button);
+  }
+</script>
+</body>
+</html>
