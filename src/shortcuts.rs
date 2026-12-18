@@ -1,5 +1,6 @@
 use eframe::egui::{self, Key, Modifiers};
 use serde::{Deserialize, Serialize};
+use voir::tiles::Channel;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
@@ -31,6 +32,20 @@ pub enum Action {
     Picker,
     Fit,
     Actual,
+    /// Show all channels again after viewing a single one.
+    ChannelComposite,
+    /// Show only the red channel.
+    ChannelRed,
+    /// Show only the green channel.
+    ChannelGreen,
+    /// Show only the blue channel.
+    ChannelBlue,
+    /// Show only the alpha channel.
+    ChannelAlpha,
+    /// Show only the luminance.
+    ChannelLuminance,
+    /// Toggle showing a single color channel in its own color instead of gray.
+    ChannelTint,
     Undo,
     Redo,
     Fullscreen,
@@ -66,12 +81,31 @@ impl Action {
             Self::Picker => "Color picker",
             Self::Fit => "Fit to window",
             Self::Actual => "Actual size",
+            Self::ChannelComposite => "All channels",
+            Self::ChannelRed => "Red channel",
+            Self::ChannelGreen => "Green channel",
+            Self::ChannelBlue => "Blue channel",
+            Self::ChannelAlpha => "Alpha channel",
+            Self::ChannelLuminance => "Luminance",
+            Self::ChannelTint => "Tint single channel",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::Interface => "Show interface",
             Self::Fullscreen => "Fullscreen",
             Self::Settings => "Keyboard shortcuts",
             Self::Close => "Close",
+        }
+    }
+    /// The channel this action switches the view to, if it is one of the channel actions.
+    pub fn channel(self) -> Option<Channel> {
+        match self {
+            Self::ChannelComposite => Some(Channel::Composite),
+            Self::ChannelRed => Some(Channel::Red),
+            Self::ChannelGreen => Some(Channel::Green),
+            Self::ChannelBlue => Some(Channel::Blue),
+            Self::ChannelAlpha => Some(Channel::Alpha),
+            Self::ChannelLuminance => Some(Channel::Luminance),
+            _ => None,
         }
     }
 }
@@ -146,6 +180,13 @@ pub fn defaults() -> Vec<Binding> {
         (Picker, Key::I, false, false),
         (Fit, Key::F, false, false),
         (Actual, Key::Num1, false, false),
+        (ChannelComposite, Key::Num0, true, false),
+        (ChannelRed, Key::Num1, true, false),
+        (ChannelGreen, Key::Num2, true, false),
+        (ChannelBlue, Key::Num3, true, false),
+        (ChannelAlpha, Key::Num4, true, false),
+        (ChannelLuminance, Key::Num5, true, false),
+        (ChannelTint, Key::T, true, true),
         (Undo, Key::Z, true, false),
         (Redo, Key::Z, true, true),
         (Fullscreen, Key::F11, false, false),
@@ -221,6 +262,13 @@ pub const MENUS: &[(&str, Key, &[Action])] = &[
             Action::Panorama,
             Action::Checkerboard,
             Action::Transparent,
+            Action::ChannelComposite,
+            Action::ChannelRed,
+            Action::ChannelGreen,
+            Action::ChannelBlue,
+            Action::ChannelAlpha,
+            Action::ChannelLuminance,
+            Action::ChannelTint,
             Action::Fullscreen,
             Action::Interface,
         ],
