@@ -398,6 +398,8 @@ pub enum Edit {
     Invert,
     Brightness(i32),
     Contrast(f32),
+    /// Tone curves, compiled; applied as one edit and one undo step.
+    Curves(Arc<crate::curves::Mapping>),
 }
 pub fn edit(source: &RgbaImage, op: Edit) -> Result<Arc<Pixels>, String> {
     let image = match op {
@@ -428,6 +430,7 @@ pub fn edit(source: &RgbaImage, op: Edit) -> Result<Arc<Pixels>, String> {
         }
         Edit::Brightness(v) => imageops::brighten(source, v),
         Edit::Contrast(v) => imageops::contrast(source, v),
+        Edit::Curves(mapping) => mapping.apply(source),
     };
     Ok(Arc::new(Pixels::new(image)))
 }

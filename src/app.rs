@@ -1,3 +1,4 @@
+mod curves;
 mod inspector;
 mod navigation;
 mod panorama;
@@ -157,6 +158,8 @@ pub struct Voir {
     native_menu: crate::native_menu::NativeMenu,
     brightness: i32,
     contrast: f32,
+    /// The open Curves dialog, if any.
+    curves: Option<curves::Dialog>,
 }
 
 impl Voir {
@@ -267,6 +270,7 @@ impl Voir {
             native_menu: crate::native_menu::NativeMenu::new(ctx.clone(), &bindings),
             brightness: 0,
             contrast: 0.0,
+            curves: None,
         };
         if let Some(path) = path {
             app.open(path);
@@ -554,7 +558,13 @@ impl Voir {
             if self.delete.take().is_some() {
                 return;
             }
-            if self.settings || self.export || self.resize || self.adjustments {
+            if self.settings
+                || self.export
+                || self.resize
+                || self.adjustments
+                || self.curves.is_some()
+            {
+                self.curves = None;
                 self.adjustments = false;
                 self.settings = false;
                 self.export = false;
@@ -588,6 +598,9 @@ impl Voir {
             Action::Grayscale => self.edit(Edit::Grayscale),
             Action::Invert => self.edit(Edit::Invert),
             Action::Adjust => self.adjustments = true,
+            Action::Curves if self.doc.is_some() => {
+                self.curves.get_or_insert_with(curves::Dialog::new);
+            }
             Action::FlipH => self.edit(Edit::FlipH),
             Action::FlipV => self.edit(Edit::FlipV),
             Action::Left => self.edit(Edit::Left),
@@ -712,6 +725,7 @@ impl Voir {
             || self.resize
             || self.settings
             || self.adjustments
+            || self.curves.is_some()
         {
             self.alt_pending = false;
             self.alt_held = false;
@@ -1164,6 +1178,12 @@ impl Voir {
                         Color32::WHITE,
                     );
                 }
+                // The curves preview covers the tiles, so dragging never invalidates them.
+                if let Some(preview) = self.curves.as_ref().and_then(curves::Dialog::preview) {
+                    let full = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.));
+                    painter.rect_filled(image_rect.intersect(area), 0, Color32::from_gray(37));
+                    painter.image(preview, image_rect, full, Color32::WHITE);
+                }
                 let to_pixel = |p: Pos2| {
                     Pos2::new(
                         ((p.x - image_rect.min.x) / self.zoom).clamp(0.0, size.x),
@@ -1274,6 +1294,7 @@ impl Voir {
                 });
             self.adjustments = open;
         }
+        self.curves_dialog(ctx);
         if self.resize {
             let mut open = true;
             egui::Window::new("Resize image")
@@ -1522,6 +1543,20 @@ impl Voir {
                     }
                 });
             });
+        }
+    }
+
+    /// Shows the Curves dialog, applies its curves as an edit, and closes it on request.
+    fn curves_dialog(&mut self, ctx: &egui::Context) {
+        let editable = self.editable();
+        let (Some(dialog), Some(doc)) = (&mut self.curves, &self.doc) else {
+            self.curves = None;
+            return;
+        };
+        match dialog.show(ctx, doc, self.id, editable) {
+            Some(curves::Outcome::Apply(mapping)) => self.edit(Edit::Curves(mapping)),
+            Some(curves::Outcome::Close) => self.curves = None,
+            None => {}
         }
     }
 

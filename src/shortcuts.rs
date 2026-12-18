@@ -13,6 +13,8 @@ pub enum Action {
     Grayscale,
     Invert,
     Adjust,
+    /// Open the Curves dialog.
+    Curves,
     FlipH,
     FlipV,
     Left,
@@ -64,6 +66,7 @@ impl Action {
             Self::Grayscale => "Grayscale",
             Self::Invert => "Invert colors",
             Self::Adjust => "Brightness / contrast…",
+            Self::Curves => "Curves…",
             Self::FlipH => "Flip horizontally",
             Self::FlipV => "Flip vertically",
             Self::Left => "Rotate left",
@@ -196,6 +199,7 @@ pub fn defaults() -> Vec<Binding> {
         (Grayscale, Key::G, true, true),
         (Invert, Key::I, true, true),
         (Adjust, Key::B, true, false),
+        (Curves, Key::K, true, false),
     ]
     .into_iter()
     .map(|(a, k, c, s)| Binding::new(a, k, c, s))
@@ -250,6 +254,7 @@ pub const MENUS: &[(&str, Key, &[Action])] = &[
             Action::Grayscale,
             Action::Invert,
             Action::Adjust,
+            Action::Curves,
         ],
     ),
     (

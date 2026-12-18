@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod codecs;
+pub mod curves;
 pub mod document;
 pub mod imaging;
 pub mod insta;
