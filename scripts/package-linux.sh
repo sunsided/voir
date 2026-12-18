@@ -16,7 +16,9 @@ bin="target/$target/release/voir"
 stem="voir-$version-$target"
 
 mkdir -p dist
-auditable2cdx "$bin" > "dist/$stem.cdx.json"
+# actions/attest only accepts CycloneDX with a serialNumber, which auditable2cdx omits.
+auditable2cdx "$bin" | jq --arg sn "urn:uuid:$(cat /proc/sys/kernel/random/uuid)" \
+    '{bomFormat, specVersion, serialNumber: $sn} + .' > "dist/$stem.cdx.json"
 
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
