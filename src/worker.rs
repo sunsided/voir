@@ -53,6 +53,17 @@ pub enum Event {
     Saved(u64, u64, PathBuf, Result<(), String>),
     OpenDialog(Option<PathBuf>),
     SaveDialog(Result<Option<(PathBuf, bool)>, String>),
+    /// A file left the disk through [`Backend::delete`], or failed to.
+    Deleted(PathBuf, Removal, Result<(), String>),
+}
+
+/// How [`Backend::delete`] removes a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Into the system trash, so the file can be restored.
+    Trash,
+    /// Unlinked for good; used only after the trash refused the file.
+    Permanent,
 }
 
 pub struct SaveJob {
@@ -200,6 +211,16 @@ impl Backend {
             Event::Saved(job.id, job.revision, job.path, result)
         });
     }
+    /// Removes `path` off the UI thread: trash on slow or network drives can copy the whole file.
+    pub fn delete(&self, path: PathBuf, removal: Removal) {
+        self.spawn(move || {
+            let result = match removal {
+                Removal::Trash => trash::delete(&path).map_err(|e| e.to_string()),
+                Removal::Permanent => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+            };
+            Event::Deleted(path, removal, result)
+        });
+    }
     pub fn open_dialog(&self) {
         let extensions = self.registry.extensions();
         self.spawn(move || {
@@ -261,5 +282,22 @@ mod tests {
             Event::Loaded(1, actual, Ok(_)) => assert_eq!(path, actual),
             _ => panic!("expected independently decoded image"),
         }
+    }
+    #[test]
+    fn permanent_delete_removes_the_file_and_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.png");
+        std::fs::write(&path, []).unwrap();
+        let backend = Backend::new(|| {});
+        backend.delete(path.clone(), Removal::Permanent);
+        match backend
+            .events
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+        {
+            Event::Deleted(actual, Removal::Permanent, Ok(())) => assert_eq!(path, actual),
+            _ => panic!("expected a successful permanent delete"),
+        }
+        assert!(!path.exists());
     }
 }

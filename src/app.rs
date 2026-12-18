@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use voir::{
     document::Document,
     imaging::Edit,
-    worker::{Backend, Event, SaveJob},
+    worker::{Backend, Event, Removal, SaveJob},
 };
 
 const ACCENT: Color32 = Color32::from_rgb(204, 245, 112);
@@ -24,6 +24,13 @@ enum Tool {
 enum Pending {
     Open(PathBuf),
     Close,
+}
+/// A deletion waiting for the user to confirm it.
+enum Deletion {
+    /// Move this file to the trash?
+    Confirm(PathBuf),
+    /// The trash refused this file, with this reason; delete it permanently instead?
+    TrashFailed(PathBuf, String),
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -83,6 +90,10 @@ pub struct Voir {
     saving: bool,
     dialog: bool,
     pending: Option<Pending>,
+    /// The open deletion prompt, if any.
+    delete: Option<Deletion>,
+    /// A delete job is running on the backend.
+    deleting: bool,
     exit_after_save: bool,
     allow_close: bool,
     error: Option<String>,
@@ -192,6 +203,8 @@ impl Voir {
             saving: false,
             dialog: false,
             pending: None,
+            delete: None,
+            deleting: false,
             exit_after_save: false,
             allow_close: false,
             error: None,
@@ -247,6 +260,8 @@ impl Voir {
             || self.dialog
             || self.pending.is_some()
             || self.export_target.is_some()
+            || self.delete.is_some()
+            || self.deleting
     }
     fn editable(&self) -> bool {
         self.doc.is_some() && !self.loading && !self.blocked()
@@ -422,6 +437,7 @@ impl Voir {
                         self.request(Pending::Open(path), ctx);
                     }
                 }
+                Event::Deleted(path, removal, result) => self.deleted(path, removal, result),
                 Event::SaveDialog(result) => {
                     self.dialog = false;
                     match result {
@@ -470,17 +486,35 @@ impl Voir {
         }
     }
     fn navigate(&mut self, delta: isize, ctx: &egui::Context) {
-        if let Some(index) = self
+        if let Some(next) = self
             .selected
             .as_ref()
-            .and_then(|p| self.files.binary_search(p).ok())
+            .and_then(|p| voir::catalog::neighbor(&self.files, p, delta))
         {
-            let next = (index as isize + delta)
-                .clamp(0, self.files.len().saturating_sub(1) as isize)
-                as usize;
-            if next != index {
-                self.request(Pending::Open(self.files[next].clone()), ctx);
+            self.request(Pending::Open(self.files[next].clone()), ctx);
+        }
+    }
+    /// Applies a finished delete job: the image stays open, unsaved, so it can still be saved.
+    fn deleted(&mut self, path: PathBuf, removal: Removal, result: Result<(), String>) {
+        self.deleting = false;
+        match (result, removal) {
+            (Ok(()), _) => {
+                if let Some(doc) = self.doc.as_mut().filter(|doc| doc.path == path) {
+                    doc.mark_deleted();
+                }
+
+                if let Ok(index) = self.files.binary_search(&path) {
+                    self.files.remove(index);
+                }
+
+                self.status = match removal {
+                    Removal::Trash => "Moved to trash · still open, save to keep it",
+                    Removal::Permanent => "Deleted · still open, save to keep it",
+                }
+                .into();
             }
+            (Err(e), Removal::Trash) => self.delete = Some(Deletion::TrashFailed(path, e)),
+            (Err(e), Removal::Permanent) => self.error = Some(format!("Could not delete: {e}")),
         }
     }
     fn action(&mut self, action: Action, ctx: &egui::Context) {
@@ -493,6 +527,9 @@ impl Voir {
             if self.pending.is_some() {
                 self.pending = None;
                 self.exit_after_save = false;
+                return;
+            }
+            if self.delete.take().is_some() {
                 return;
             }
             if self.settings || self.export || self.resize || self.adjustments {
@@ -519,6 +556,11 @@ impl Voir {
                 self.backend.open_dialog();
             }
             Action::Export if self.doc.is_some() => self.export = true,
+            Action::Delete => {
+                if let Some(doc) = &self.doc {
+                    self.delete = Some(Deletion::Confirm(doc.path.clone()));
+                }
+            }
             Action::Previous => self.navigate(-1, ctx),
             Action::Next => self.navigate(1, ctx),
             Action::Grayscale => self.edit(Edit::Grayscale),
@@ -641,6 +683,7 @@ impl Voir {
         if self.dialog
             || self.pending.is_some()
             || self.export_target.is_some()
+            || self.delete.is_some()
             || self.export
             || self.resize
             || self.settings
@@ -1432,6 +1475,7 @@ impl Voir {
                 _ => {}
             }
         }
+        self.deletion_prompt(ctx);
         if self.export_target.is_some() {
             egui::Modal::new(egui::Id::new("overwrite")).show(ctx, |ui| {
                 ui.heading("Replace existing file?");
@@ -1447,6 +1491,72 @@ impl Voir {
                     }
                 });
             });
+        }
+    }
+
+    /// Asks before deleting; Enter confirms, Escape cancels through [`Action::Close`].
+    fn deletion_prompt(&mut self, ctx: &egui::Context) {
+        let Some(deletion) = &self.delete else {
+            return;
+        };
+        let (heading, path, detail, confirm, removal) = match deletion {
+            Deletion::Confirm(path) => (
+                "Move to trash?",
+                path,
+                None,
+                "Move to trash (Enter)",
+                Removal::Trash,
+            ),
+            Deletion::TrashFailed(path, reason) => (
+                "Delete permanently?",
+                path,
+                Some(format!(
+                    "The trash refused the file: {reason}\nThis cannot be undone."
+                )),
+                "Delete permanently (Enter)",
+                Removal::Permanent,
+            ),
+        };
+        let prompt = egui::Modal::new(egui::Id::new("delete")).show(ctx, |ui| {
+            ui.heading(heading);
+            ui.label(path.display().to_string());
+            if let Some(detail) = &detail {
+                ui.label(RichText::new(detail).color(MUTED));
+            }
+
+            ui.label("The image stays open, so you can still save it.");
+            ui.horizontal(|ui| {
+                let confirmed = ui.button(RichText::new(confirm).color(ACCENT)).clicked();
+                let cancelled = ui.button("Cancel (Esc)").clicked();
+                (confirmed, cancelled)
+            })
+            .inner
+        });
+        let (mut confirmed, cancelled) = prompt.inner;
+        // Ignore a held Enter and any keystroke while another modal is on top.
+        if prompt.is_top_modal && !prompt.any_popup_open {
+            confirmed |= ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            });
+        }
+
+        if cancelled {
+            self.delete = None;
+        } else if confirmed {
+            let path = path.clone();
+            self.delete = None;
+            self.deleting = true;
+            self.backend.delete(path, removal);
         }
     }
 
