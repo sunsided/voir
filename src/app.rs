@@ -163,6 +163,8 @@ pub struct Voir {
     curves: Option<curves::Dialog>,
     /// The Palette page of the open indexed image, if it is one.
     retro: Option<retro::Page>,
+    /// The user closed the Palette page; it stays closed for the next indexed images.
+    palette_closed: bool,
 }
 
 impl Voir {
@@ -275,6 +277,7 @@ impl Voir {
             contrast: 0.0,
             curves: None,
             retro: None,
+            palette_closed: false,
         };
         if let Some(path) = path {
             app.open(path);
@@ -305,6 +308,7 @@ impl Voir {
         let new_folder = self.selected.as_ref().and_then(|p| p.parent()) != path.parent();
         self.id += 1;
         self.doc = None;
+        self.retro = None;
         self.camera = None;
         self.preview = None;
         self.tiles.clear();
@@ -377,15 +381,6 @@ impl Voir {
         }
     }
 
-    /// Makes `pixels` the document's next revision, as one undo step.
-    fn record(&mut self, ctx: &egui::Context, pixels: std::sync::Arc<voir::imaging::Pixels>) {
-        if let Some(doc) = &mut self.doc {
-            doc.edit(pixels);
-        }
-        self.refresh_texture(ctx);
-        self.status = "Edited · original file untouched".into();
-    }
-
     fn refresh_texture(&mut self, _ctx: &egui::Context) {
         self.tiles.clear();
         self.camera = None;
@@ -410,7 +405,10 @@ impl Voir {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
                             self.fit_window = self.doc.is_none();
-                            self.retro = loaded.indexed.map(retro::Page::new);
+                            let closed = self.palette_closed;
+                            self.retro = loaded
+                                .indexed
+                                .map(|source| retro::Page::new(source, !closed));
                             self.doc = Some(Document::new(path, loaded.pixels, loaded.metadata));
                             self.refresh_texture(ctx);
                             if spherical {
@@ -437,7 +435,13 @@ impl Voir {
                 Event::Edited(id, result) if id == self.id => {
                     self.editing = false;
                     match result {
-                        Ok(pixels) => self.record(ctx, pixels),
+                        Ok(pixels) => {
+                            if let Some(doc) = &mut self.doc {
+                                doc.edit(pixels);
+                            }
+                            self.refresh_texture(ctx);
+                            self.status = "Edited · original file untouched".into();
+                        }
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -448,7 +452,7 @@ impl Voir {
                             if id == self.id
                                 && let Some(doc) = &mut self.doc
                             {
-                                doc.saved_revision = revision;
+                                doc.mark_saved(revision);
                             }
                             self.status = format!("Saved {}", path.display());
                             self.export = false;
@@ -608,7 +612,13 @@ impl Voir {
             Action::Adjust => self.adjustments = true,
             Action::Palette => {
                 if let Some(page) = &mut self.retro {
-                    page.open = !page.open;
+                    let shown = page.open && !self.metadata && !self.histogram;
+                    page.open = !shown;
+                    self.palette_closed = shown;
+                    if page.open {
+                        self.metadata = false;
+                        self.histogram = false;
+                    }
                 }
             }
             Action::Curves if self.doc.is_some() => {

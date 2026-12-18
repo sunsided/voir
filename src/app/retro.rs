@@ -46,16 +46,18 @@ pub(super) struct Page {
     clock: f64,
     /// Wall-clock time of the last advance, in egui's input time.
     last: Option<f64>,
-    /// The colors and texture of the frame on screen while playing.
-    frame: Option<(Vec<[u8; 3]>, egui::TextureHandle)>,
+    /// The frame on screen while cycling plays or is paused: its colors, the settings it was
+    /// rendered with, and its texture.
+    frame: Option<(Vec<[u8; 3]>, Settings, egui::TextureHandle)>,
 }
 
 impl Page {
-    /// A page for `source`, as it was rendered with default settings for revision 0. It opens
-    /// by itself when the image has anything to adjust beyond the index view.
-    pub(super) fn new(source: Arc<Indexed>) -> Self {
-        let open =
-            source.palettes.len() > 1 || !source.cycles.is_empty() || source.aspect.is_some();
+    /// A page for `source`, as it was rendered with default settings for revision 0. With
+    /// `auto_open`, it opens by itself when the image has anything to adjust beyond the index
+    /// view.
+    pub(super) fn new(source: Arc<Indexed>, auto_open: bool) -> Self {
+        let open = auto_open
+            && (source.palettes.len() > 1 || !source.cycles.is_empty() || source.aspect.is_some());
         Self {
             open,
             enabled: vec![true; source.cycles.len()],
@@ -129,7 +131,7 @@ impl Page {
         }
 
         let colors = match &self.frame {
-            Some((colors, _)) => colors.clone(),
+            Some((colors, _, _)) => colors.clone(),
             None => self.source.colors_at(wanted, 0.0, &[]),
         };
         self.swatches(ui, &colors);
@@ -191,8 +193,12 @@ impl Page {
             let button = egui::Button::new(RichText::new(label).strong().color(ACCENT))
                 .fill(Color32::from_rgb(50, 62, 43))
                 .min_size(vec2(72., 28.));
+            let playable = self.enabled.contains(&true) && self.fits(ui.ctx());
             if ui
-                .add_enabled(self.enabled.contains(&true), button)
+                .add_enabled(playable, button)
+                .on_disabled_hover_text(
+                    "Enable a range; images larger than a GPU texture cannot cycle",
+                )
                 .clicked()
             {
                 self.playing = !self.playing;
@@ -219,46 +225,67 @@ impl Page {
         }
     }
 
-    /// The animation frame to draw over the canvas, while cycling plays on a revision this page
-    /// rendered. Advances the animation and schedules the next frame.
+    /// The animation frame to draw over the canvas, while cycling plays or is paused on a
+    /// revision this page rendered. Advances the animation and schedules the next frame.
     pub(super) fn overlay(
         &mut self,
         ctx: &egui::Context,
         revision: u64,
     ) -> Option<egui::TextureId> {
         let showing = self.rendered.get(&revision) == Some(&self.settings);
-        if !self.playing || !showing || !self.enabled.contains(&true) {
+        if !showing || !self.enabled.contains(&true) || !self.fits(ctx) {
             self.frame = None;
+            self.playing = false;
+            self.clock = 0.0;
             self.last = None;
             return None;
         }
 
-        self.advance(ctx);
+        if self.playing {
+            self.advance(ctx);
+        } else {
+            self.last = None;
+            self.frame.as_ref()?;
+        }
+
         let colors = self
             .source
             .colors_at(&self.settings, self.clock, &self.enabled);
-        if self
-            .frame
-            .as_ref()
-            .is_none_or(|(shown, _)| *shown != colors)
-        {
-            let image = self.source.render(&self.settings, &colors);
-            let size = [image.width() as usize, image.height() as usize];
-            let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-            match &mut self.frame {
-                Some((shown, texture)) => {
-                    texture.set(color, egui::TextureOptions::NEAREST);
-                    *shown = colors;
-                }
-                None => {
-                    let texture =
-                        ctx.load_texture("palette-cycling", color, egui::TextureOptions::NEAREST);
-                    self.frame = Some((colors, texture));
-                }
-            }
+        let current = |(shown, settings, _): &(Vec<[u8; 3]>, Settings, _)| {
+            *shown == colors && *settings == self.settings
+        };
+        if !self.frame.as_ref().is_some_and(current) {
+            self.upload(ctx, colors);
         }
 
-        self.frame.as_ref().map(|(_, texture)| texture.id())
+        self.frame.as_ref().map(|(_, _, texture)| texture.id())
+    }
+
+    /// Renders the image with `colors` into the frame texture.
+    fn upload(&mut self, ctx: &egui::Context, colors: Vec<[u8; 3]>) {
+        let image = self.source.render(&self.settings, &colors);
+        let size = [image.width() as usize, image.height() as usize];
+        let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+        match &mut self.frame {
+            Some((shown, settings, texture)) => {
+                texture.set(color, egui::TextureOptions::NEAREST);
+                *shown = colors;
+                *settings = self.settings;
+            }
+            None => {
+                let texture =
+                    ctx.load_texture("palette-cycling", color, egui::TextureOptions::NEAREST);
+                self.frame = Some((colors, self.settings, texture));
+            }
+        }
+    }
+
+    /// Whether the rendered image fits in one GPU texture, which the animation needs.
+    fn fits(&self, ctx: &egui::Context) -> bool {
+        let rows = self.source.height as f32 * self.source.aspect.unwrap_or(1.0).max(1.0);
+        let side = ctx.input(|i| i.max_texture_side) as f32;
+
+        self.source.width as f32 <= side && rows <= side
     }
 
     /// Moves the animation clock by the time since the last frame, times the speed, and asks

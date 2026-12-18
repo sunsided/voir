@@ -113,12 +113,14 @@ pub fn decode(data: &[u8]) -> Result<Indexed, String> {
         return Err("Amiga HAM pictures are not supported".into());
     }
 
-    if !(1..=8).contains(&header.planes) || header.width == 0 || header.height == 0 {
+    if !(1..=8).contains(&header.planes) {
         return Err(format!(
             "IFF picture with {} planes is not supported",
             header.planes
         ));
     }
+
+    crate::imaging::validate_size(u32::from(header.width), u32::from(header.height))?;
 
     let indices = if chunky {
         chunky_rows(&header, body)?
@@ -166,14 +168,28 @@ fn chunks(data: &[u8]) -> Result<Chunks<'_>, String> {
 
 /// Reads a `CRNG` chunk: a pad word, rate, flags, then the low and high index. Ranges that do
 /// not cycle (inactive, zero rate, above Deluxe Paint's top speed of 16384, or empty) are
-/// dropped. Deluxe Paint leaves garbage in the pad word and in unused flag bits, so only the
-/// two defined flag bits count.
+/// dropped. Deluxe Paint leaves garbage in the pad word, and a flags word with bits beyond the
+/// two defined ones marks such a leftover too.
 fn cycle(body: &[u8]) -> Option<Cycle> {
-    let &[_, _, rate_high, rate_low, _, flags, low, high, ..] = body else {
+    let &[
+        _,
+        _,
+        rate_high,
+        rate_low,
+        flags_high,
+        flags_low,
+        low,
+        high,
+        ..,
+    ] = body
+    else {
         return None;
     };
     let rate = u16::from_be_bytes([rate_high, rate_low]);
-    let flags = u16::from(flags);
+    let flags = u16::from_be_bytes([flags_high, flags_low]);
+    if flags & !(CYCLE_ACTIVE | CYCLE_REVERSE) != 0 {
+        return None;
+    }
 
     let cycles = flags & CYCLE_ACTIVE != 0 && (1..=MAX_RATE).contains(&rate) && low < high;
 
@@ -302,7 +318,7 @@ mod tests {
         // 3 × 1 pixels, 2 planes plus a mask: plane 0 = 101, plane 1 = 011, mask = 111.
         // ByteRun1: literal block of 6 bytes (three word-aligned lines).
         let body = [5, 0b1010_0000, 0, 0b0110_0000, 0, 0b1110_0000, 0];
-        let crng = [0xAB, 0xCD, 0x20, 0x00, 0xA9, 0x03, 1, 3];
+        let crng = [0xAB, 0xCD, 0x20, 0x00, 0x00, 0x03, 1, 3];
         let file = form(
             b"ILBM",
             &[
@@ -311,6 +327,7 @@ mod tests {
                 chunk(b"CRNG", &crng),
                 chunk(b"CRNG", &[0, 0, 0x20, 0, 0, 0, 1, 3]),
                 chunk(b"CRNG", &[0, 0, 0x91, 0x95, 0, 1, 1, 3]),
+                chunk(b"CRNG", &[0xA9, 0xA4, 0x00, 0xC0, 0xA9, 0xA5, 0, 15]),
                 chunk(b"BODY", &body),
             ],
         );

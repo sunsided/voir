@@ -57,6 +57,7 @@ impl Header {
             width: xmax - xmin + 1,
             height: ymax - ymin + 1,
         };
+        crate::imaging::validate_size(header.width, header.height)?;
         let supported = matches!((header.planes, header.bits), (1, 1 | 2 | 4 | 8) | (4, 1));
         if !supported {
             return Err(format!(

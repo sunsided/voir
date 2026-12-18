@@ -174,6 +174,8 @@ impl Indexed {
     /// Checks the invariants the renderer relies on.
     fn validate(&self) -> Result<(), String> {
         imaging::validate_size(self.width, self.height)?;
+        let stretched = (self.height as f32 * self.aspect.unwrap_or(1.0).max(1.0)).ceil() as u32;
+        imaging::validate_size(self.width, stretched)?;
         if self.indices.len() != self.width as usize * self.height as usize {
             return Err("Image data is shorter than its dimensions".into());
         }

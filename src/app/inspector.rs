@@ -46,7 +46,11 @@ impl Voir {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         let tool_panel = matches!(self.tool, Tool::Crop | Tool::Picker);
         let curves = self.curves.is_some();
-        let palette = self.retro.as_ref().is_some_and(|page| page.open) && !curves;
+        let palette = self.retro.as_ref().is_some_and(|page| page.open)
+            && !curves
+            && !self.metadata
+            && !self.histogram
+            && !tool_panel;
         if !self.histogram && !self.metadata && !tool_panel && !curves && !palette {
             return;
         }
@@ -96,6 +100,7 @@ impl Voir {
                             }
                             if let Some(page) = self.retro.as_mut().filter(|_| palette) {
                                 page.open = false;
+                                self.palette_closed = true;
                                 return;
                             }
                             self.histogram = false;
@@ -147,10 +152,11 @@ impl Voir {
             self.edit(Edit::Curves(mapping));
         }
         if let Some(pixels) = rendered {
-            self.record(ui.ctx(), pixels);
-            if let (Some(page), Some(doc)) = (&mut self.retro, &self.doc) {
+            if let (Some(page), Some(doc)) = (&mut self.retro, &mut self.doc) {
+                doc.render(pixels);
                 page.recorded(doc.revision);
             }
+            self.refresh_texture(ui.ctx());
         }
     }
     fn tool_controls(&mut self, ui: &mut Ui) {
