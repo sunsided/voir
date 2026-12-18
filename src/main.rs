@@ -27,6 +27,8 @@ fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("voir")
+            // Matches assets/voir.desktop, so desktops show the launcher's name and icon.
+            .with_app_id("voir")
             // wgpu chooses the surface alpha mode once, when creating the window.
             .with_transparent(true)
             .with_inner_size([1200.0, 800.0])
