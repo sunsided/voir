@@ -31,9 +31,48 @@ pub fn scan(
     Ok(files)
 }
 
+/// Index of the image `delta` steps from `current` in the sorted `files` that [`scan`] returns.
+///
+/// An image in the list clamps at either end and yields `None` when the step goes nowhere.
+/// An image missing from the list, such as one just deleted, steps from the gap it left,
+/// so the next and previous images are its former neighbors; past either end yields `None`.
+pub fn neighbor(files: &[PathBuf], current: &Path, delta: isize) -> Option<usize> {
+    let last = files.len().checked_sub(1)?;
+    match files.binary_search_by(|p| p.as_path().cmp(current)) {
+        Ok(index) => {
+            let target = index.saturating_add_signed(delta).min(last);
+            (target != index).then_some(target)
+        }
+        Err(gap) => {
+            let target = if delta > 0 {
+                gap.checked_add_signed(delta - 1)
+            } else {
+                gap.checked_add_signed(delta)
+            };
+            target.filter(|&t| t <= last)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn neighbor_steps_through_the_list_and_across_gaps() {
+        let files: Vec<PathBuf> = ["a", "c", "e"].iter().map(PathBuf::from).collect();
+        let at = |name: &str, delta| neighbor(&files, Path::new(name), delta);
+        assert_eq!(at("c", 1), Some(2));
+        assert_eq!(at("c", -1), Some(0));
+        assert_eq!(at("e", 1), None);
+        assert_eq!(at("a", -5), None);
+        assert_eq!(at("a", 5), Some(2));
+        assert_eq!(at("d", 1), Some(2));
+        assert_eq!(at("d", -1), Some(1));
+        assert_eq!(at("f", 1), None);
+        assert_eq!(at("f", -1), Some(2));
+        assert_eq!(at("0", -1), None);
+        assert_eq!(neighbor(&[], Path::new("a"), 1), None);
+    }
     #[test]
     fn discovery_is_name_only_and_cancellable() {
         let dir = tempfile::tempdir().unwrap();

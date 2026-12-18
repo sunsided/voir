@@ -3,6 +3,8 @@ use crate::metadata::Metadata;
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 const HISTORY_BYTES: usize = 256 * 1024 * 1024;
+/// `saved_revision` of a document whose file is gone; no real revision ever reaches it.
+const NOT_ON_DISK: u64 = u64::MAX;
 
 #[derive(Clone)]
 struct Version {
@@ -36,6 +38,10 @@ impl Document {
     }
     pub fn dirty(&self) -> bool {
         self.revision != self.saved_revision
+    }
+    /// Records that the file was deleted, so every revision counts as unsaved until saved again.
+    pub fn mark_deleted(&mut self) {
+        self.saved_revision = NOT_ON_DISK;
     }
     fn current(&self) -> Version {
         Version {
@@ -106,5 +112,16 @@ mod tests {
         doc.edit(pixels(2));
         assert!(doc.dirty());
         assert!(!doc.redo());
+    }
+    #[test]
+    fn deleted_file_stays_dirty_until_saved() {
+        let mut doc = Document::new("x.png".into(), pixels(0), Metadata::default());
+        doc.mark_deleted();
+        assert!(doc.dirty());
+        doc.edit(pixels(1));
+        doc.undo();
+        assert!(doc.dirty());
+        doc.saved_revision = doc.revision;
+        assert!(!doc.dirty());
     }
 }

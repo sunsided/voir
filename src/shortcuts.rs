@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     Open,
     Export,
+    /// Moves the open image's file to the trash, after confirmation.
+    Delete,
     Previous,
     Next,
     Grayscale,
@@ -41,6 +43,7 @@ impl Action {
         match self {
             Self::Open => "Open image",
             Self::Export => "Save as / convert",
+            Self::Delete => "Move to trash…",
             Self::Previous => "Previous image",
             Self::Next => "Next image",
             Self::Grayscale => "Grayscale",
@@ -123,6 +126,7 @@ pub fn defaults() -> Vec<Binding> {
     [
         (Open, Key::O, true, false),
         (Export, Key::S, true, true),
+        (Delete, Key::Delete, false, false),
         (Previous, Key::ArrowLeft, false, false),
         (Next, Key::ArrowRight, false, false),
         (FlipH, Key::H, false, false),
@@ -184,6 +188,7 @@ pub const MENUS: &[(&str, Key, &[Action])] = &[
         &[
             Action::Open,
             Action::Export,
+            Action::Delete,
             Action::Previous,
             Action::Next,
             Action::Close,
