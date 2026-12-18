@@ -62,6 +62,9 @@ impl ViewOptions {
     }
 }
 
+/// Smallest window the interface lays out comfortably in.
+pub const MIN_WINDOW: Vec2 = Vec2::new(640., 440.);
+
 pub struct Voir {
     #[cfg(target_os = "linux")]
     wayland_dnd: Option<smithay_clipboard::UriDrops>,
@@ -96,6 +99,9 @@ pub struct Voir {
     histogram: bool,
     metadata: bool,
     details: inspector::Details,
+    /// The first image opened in a window sizes the window to it, once its canvas has been laid out.
+    fit_window: bool,
+    canvas: Rect,
     resize: bool,
     resize_percent: bool,
     resize_width: f32,
@@ -202,6 +208,8 @@ impl Voir {
             histogram: false,
             metadata: false,
             details: Default::default(),
+            fit_window: false,
+            canvas: Rect::NOTHING,
             resize: false,
             resize_percent: false,
             resize_width: 1.0,
@@ -301,6 +309,29 @@ impl Voir {
             }
         }
     }
+    /// Shrinks a fresh window to show the image at 100 %, never below a comfortable working size.
+    /// Never grows it, and leaves maximized or fullscreen windows alone.
+    fn fit_window(&mut self, ctx: &egui::Context, window: Vec2) {
+        if !self.fit_window || !self.canvas.is_positive() {
+            return;
+        }
+        self.fit_window = false;
+        let Some(doc) = &self.doc else { return };
+        let viewport = ctx.input(|i| i.viewport().clone());
+        if viewport.maximized == Some(true) || viewport.fullscreen == Some(true) {
+            return;
+        }
+        let (w, h) = doc.pixels.image.dimensions();
+        let image = Vec2::new(w as f32, h as f32) / ctx.pixels_per_point();
+        let chrome = window - self.canvas.size();
+        let target = (image + navigation::FIT_MARGIN + chrome)
+            .min(window)
+            .max(MIN_WINDOW);
+        if target != window {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+        }
+    }
+
     fn refresh_texture(&mut self, _ctx: &egui::Context) {
         self.tiles.clear();
         self.camera = None;
@@ -324,6 +355,7 @@ impl Voir {
                         Ok(loaded) => {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
+                            self.fit_window = self.doc.is_none();
                             self.doc = Some(Document::new(path, loaded.pixels, loaded.metadata));
                             self.refresh_texture(ctx);
                             if spherical {
@@ -882,6 +914,7 @@ impl Voir {
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 let area = ui.max_rect();
+                self.canvas = area;
                 if self.doc.is_none() && self.loading {
                     if let Some(texture) = &self.preview {
                         let size = texture.size_vec2();
@@ -1538,8 +1571,9 @@ impl eframe::App for Voir {
         let title = self.doc.as_ref().map_or_else(
             || "voir".into(),
             |d| {
+                let (w, h) = d.pixels.image.dimensions();
                 format!(
-                    "{}{} — voir",
+                    "{}{} ({w} × {h}) — voir",
                     if d.dirty() { "● " } else { "" },
                     d.path.file_name().unwrap_or_default().to_string_lossy()
                 )
@@ -1560,8 +1594,10 @@ impl eframe::App for Voir {
                 });
             });
         }
+        let window = ui.max_rect().size();
         self.inspector(ui);
         self.canvas(ui);
+        self.fit_window(&ctx, window);
         self.windows(&ctx);
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

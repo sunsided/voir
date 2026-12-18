@@ -1,6 +1,11 @@
 use super::{ACCENT, Tool, Voir};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
-use voir::{document::Document, imaging::Edit, metadata::Metadata};
+use serde_json::Value as Json;
+use voir::{
+    document::Document,
+    imaging::Edit,
+    metadata::{Metadata, Tag},
+};
 
 const BG: Color32 = Color32::from_rgb(23, 26, 31);
 const SURFACE: Color32 = Color32::from_rgb(33, 37, 44);
@@ -8,6 +13,9 @@ const LINE: Color32 = Color32::from_rgb(51, 56, 64);
 const SUB: Color32 = Color32::from_rgb(162, 172, 186);
 const TEXT: Color32 = Color32::from_rgb(234, 237, 241);
 const CODE: Color32 = Color32::from_rgb(146, 205, 255);
+const AI: Color32 = Color32::from_rgb(214, 170, 255);
+/// Children shown per tree node. ComfyUI workflows hold thousands of links.
+const TREE_LIMIT: usize = 200;
 
 #[derive(Default, Clone, Copy, PartialEq, Hash)]
 pub(super) enum Page {
@@ -168,6 +176,115 @@ fn copy(ui: &Ui, value: String) {
         .request_repaint_after(std::time::Duration::from_secs(2));
 }
 
+/// Long payloads such as generator workflows lay out slowly and bury other tags. Copying still yields the full value.
+fn preview(text: &str) -> std::borrow::Cow<'_, str> {
+    const LIMIT: usize = 400;
+    match text.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!(
+            "{}…  ({} more characters, click to copy all)",
+            &text[..end],
+            text[end..].chars().count()
+        )
+        .into(),
+        None => text.into(),
+    }
+}
+
+fn badge(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> egui::Response {
+    Frame::new()
+        .fill(fill)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(11.)
+                    .monospace()
+                    .strong()
+                    .color(color),
+            );
+        })
+        .response
+}
+
+/// The value is built only when clicked: subtrees serialize on demand.
+fn copy_button(ui: &mut Ui, value: impl FnOnce() -> String) {
+    let button =
+        egui::Button::new(RichText::new("📋").size(12.).color(SUB)).frame_when_inactive(false);
+    if ui.add(button).on_hover_text("Copy value").clicked() {
+        copy(ui, value());
+    }
+}
+
+/// Lists the entries of a JSON object or array as tree nodes. Closed nodes cost no layout.
+fn children(ui: &mut Ui, id: egui::Id, value: &Json) {
+    let entries: Box<dyn Iterator<Item = (String, &Json)>> = match value {
+        Json::Object(map) => Box::new(map.iter().map(|(k, v)| (k.clone(), v))),
+        Json::Array(items) => Box::new(items.iter().enumerate().map(|(i, v)| (i.to_string(), v))),
+        _ => return,
+    };
+    let count = value.as_object().map_or_else(
+        || value.as_array().map_or(0, Vec::len),
+        serde_json::Map::len,
+    );
+    for (key, child) in entries.take(TREE_LIMIT) {
+        node(ui, id.with(&key), &key, child);
+    }
+    if count > TREE_LIMIT {
+        ui.label(
+            RichText::new(format!(
+                "… {} more, copy the parent for all",
+                count - TREE_LIMIT
+            ))
+            .size(12.)
+            .color(SUB),
+        );
+    }
+}
+
+fn node(ui: &mut Ui, id: egui::Id, key: &str, value: &Json) {
+    let key_text = RichText::new(key).size(13.).color(TEXT);
+    let summary = match value {
+        // ComfyUI prompt nodes carry `class_type`, workflow nodes `type`.
+        Json::Object(map) => map
+            .get("class_type")
+            .or_else(|| map.get("type"))
+            .and_then(Json::as_str)
+            .map_or_else(|| format!("{{{}}}", map.len()), str::to_owned),
+        Json::Array(items) => format!("[{}]", items.len()),
+        leaf => {
+            let text = match leaf {
+                Json::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            ui.horizontal_top(|ui| {
+                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+                ui.label(key_text);
+                copy_button(ui, || text.clone());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(preview(&text))
+                            .monospace()
+                            .size(12.)
+                            .color(CODE),
+                    )
+                    .wrap(),
+                );
+            });
+            return;
+        }
+    };
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+        .show_header(ui, |ui| {
+            ui.label(key_text);
+            copy_button(ui, || {
+                serde_json::to_string_pretty(value).expect("JSON value serializes to a string")
+            });
+            ui.label(RichText::new(summary).monospace().size(11.).color(SUB));
+        })
+        .body(|ui| children(ui, id, value));
+}
+
 fn row(ui: &mut Ui, name: &str, value: &str, code: bool) {
     ui.horizontal_top(|ui| {
         let w = (ui.available_width() * 0.38).min(142.);
@@ -176,10 +293,11 @@ fn row(ui: &mut Ui, name: &str, value: &str, code: bool) {
             ui.add(egui::Label::new(RichText::new(name).color(SUB).size(13.)).truncate())
                 .on_hover_text(name);
         });
+        let shown = preview(value);
         let text = if code {
-            RichText::new(value).monospace().size(12.).color(CODE)
+            RichText::new(shown).monospace().size(12.).color(CODE)
         } else {
-            RichText::new(value).size(14.).color(TEXT)
+            RichText::new(shown).size(14.).color(TEXT)
         };
         let response = ui
             .add(
@@ -202,19 +320,12 @@ impl Details {
         let path = doc.path.to_string_lossy();
         let name = doc.path.file_name().unwrap_or_default().to_string_lossy();
         ui.horizontal(|ui| {
-            Frame::new()
-                .fill(Color32::from_rgb(50, 62, 43))
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(7, 3))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(&metadata.format)
-                            .size(11.)
-                            .monospace()
-                            .strong()
-                            .color(ACCENT),
-                    );
-                });
+            badge(ui, &metadata.format, Color32::from_rgb(50, 62, 43), ACCENT);
+            if let Some(generator) = metadata.generator() {
+                badge(ui, "AI", Color32::from_rgb(66, 48, 82), AI).on_hover_text(format!(
+                    "Generated with {generator}, according to its metadata"
+                ));
+            }
             if ui
                 .add(
                     egui::Label::new(RichText::new(&*name).color(SUB).size(13.))
@@ -235,7 +346,7 @@ impl Details {
             ui.spacing_mut().button_padding.x = if ui.available_width() < 290. { 6. } else { 12. };
             for (page, label) in [
                 (Page::Overview, "Overview".into()),
-                (Page::Exif, format!("EXIF  {}", metadata.tags.len())),
+                (Page::Exif, format!("Tags  {}", metadata.tags.len())),
                 (Page::Raw, "Developer".into()),
             ] {
                 let active = self.page == page;
@@ -349,41 +460,74 @@ impl Details {
         for tag in meta.tags.iter().filter(|tag| tag.matches(&query)) {
             let key = (&tag.group, tag.ifd);
             if group != Some(key) {
-                section(ui, &format!("{}   /   IFD {}", tag.group, tag.ifd));
+                section(ui, &tag.section());
                 group = Some(key);
             }
+            let value = if raw && !tag.is_png_text() {
+                tag.raw.to_string()
+            } else {
+                tag.display.clone()
+            };
+            let show_raw = egui::Id::new(("tag-raw", &tag.group, tag.ifd, &tag.id, &tag.name));
+            let tree =
+                !raw && tag.is_structured() && !ui.data(|d| d.get_temp(show_raw).unwrap_or(false));
             ui.horizontal(|ui| {
                 let label = RichText::new(&tag.name).size(13.).strong().color(TEXT);
-                let width = if raw {
-                    ui.available_width() - 132.
+                let buttons = if tag.is_structured() && !raw {
+                    84.
                 } else {
-                    ui.available_width()
+                    32.
                 };
+                let width = ui.available_width() - buttons - if raw { 132. } else { 0. };
                 ui.allocate_ui_with_layout(vec2(width, 16.), Layout::top_down(Align::Min), |ui| {
                     ui.set_min_width(width);
                     ui.add(egui::Label::new(label).wrap())
                         .on_hover_text(tag.description.as_deref().unwrap_or(&tag.name));
                 });
-                if raw {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    copy_button(ui, || value.clone());
+                    if tag.is_structured() && !raw {
+                        let toggle = egui::Button::new(
+                            RichText::new(if tree { "Raw" } else { "Tree" })
+                                .size(12.)
+                                .color(CODE),
+                        )
+                        .frame_when_inactive(false);
+                        if ui
+                            .add(toggle)
+                            .on_hover_text(format!(
+                                "Show this {} as {}",
+                                tag.data_type,
+                                if tree { "text" } else { "a tree" }
+                            ))
+                            .clicked()
+                        {
+                            ui.data_mut(|d| d.insert_temp(show_raw, tree));
+                        }
+                    }
+                    if raw {
                         ui.label(
                             RichText::new(format!("{}   {}", tag.id, tag.data_type))
                                 .monospace()
                                 .size(11.)
                                 .color(SUB),
                         );
-                    });
-                }
+                    }
+                });
             });
-            let value = if raw {
-                tag.raw.to_string()
-            } else {
-                tag.display.clone()
-            };
+            if tree {
+                let id = egui::Id::new(("tag-tree", &tag.group, tag.ifd, &tag.id, &tag.name));
+                children(ui, id, &tag.raw);
+                rule(ui);
+                continue;
+            }
             let label = if raw {
-                RichText::new(&value).monospace().color(CODE).size(12.)
+                RichText::new(preview(&value))
+                    .monospace()
+                    .color(CODE)
+                    .size(12.)
             } else {
-                RichText::new(&value).color(SUB).size(14.)
+                RichText::new(preview(&value)).color(SUB).size(14.)
             };
             let response = ui
                 .add(
@@ -549,6 +693,16 @@ fn overview(ui: &mut Ui, doc: &Document, map: &mut Option<egui::TextureHandle>) 
                     row(ui, label, value, false);
                 }
             }
+        }
+    }
+    if let Some(generator) = meta.generator() {
+        section(ui, "AI GENERATED");
+        row(ui, "Generator", generator, false);
+    }
+    if meta.tags.iter().any(Tag::is_png_text) {
+        section(ui, "PNG TEXT");
+        for tag in meta.tags.iter().filter(|t| t.is_png_text()) {
+            row(ui, &tag.name, &tag.display, false);
         }
     }
     source_details(ui, meta);
