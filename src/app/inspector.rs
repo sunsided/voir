@@ -9,8 +9,10 @@ use voir::{
 
 const BG: Color32 = Color32::from_rgb(23, 26, 31);
 const SURFACE: Color32 = Color32::from_rgb(33, 37, 44);
-const LINE: Color32 = Color32::from_rgb(51, 56, 64);
-const SUB: Color32 = Color32::from_rgb(162, 172, 186);
+/// Hairlines and grid lines.
+pub(super) const LINE: Color32 = Color32::from_rgb(51, 56, 64);
+/// Secondary text: labels, section titles, inactive tabs.
+pub(super) const SUB: Color32 = Color32::from_rgb(162, 172, 186);
 const TEXT: Color32 = Color32::from_rgb(234, 237, 241);
 const CODE: Color32 = Color32::from_rgb(146, 205, 255);
 const AI: Color32 = Color32::from_rgb(214, 170, 255);
@@ -43,9 +45,12 @@ pub(super) fn search_lost_focus(ctx: &egui::Context) -> bool {
 impl Voir {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         let tool_panel = matches!(self.tool, Tool::Crop | Tool::Picker);
-        if !self.histogram && !self.metadata && !tool_panel {
+        let curves = self.curves.is_some();
+        if !self.histogram && !self.metadata && !tool_panel && !curves {
             return;
         }
+        let editable = self.editable();
+        let mut applied = None;
         let max_width = (ui.available_width() * 0.58).clamp(300., 640.);
         egui::Panel::right("image-inspector")
             .default_size(378.)
@@ -62,7 +67,9 @@ impl Voir {
                 ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
                 ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
                 ui.horizontal(|ui| {
-                    let title = if self.metadata {
+                    let title = if curves {
+                        "Curves"
+                    } else if self.metadata {
                         "Image details"
                     } else if self.histogram {
                         "Histogram"
@@ -79,6 +86,10 @@ impl Voir {
                             .on_hover_text("Close inspector")
                             .clicked()
                         {
+                            if curves {
+                                self.curves = None;
+                                return;
+                            }
                             self.histogram = false;
                             self.metadata = false;
                             if tool_panel {
@@ -95,7 +106,7 @@ impl Voir {
                     });
                     return;
                 }
-                if self.metadata {
+                if self.metadata && !curves {
                     self.details.tabs(ui, self.doc.as_ref().unwrap());
                 }
                 egui::ScrollArea::vertical()
@@ -104,6 +115,10 @@ impl Voir {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.add_space(6.);
+                        if let (Some(page), Some(doc)) = (&mut self.curves, &self.doc) {
+                            applied = page.ui(ui, doc, self.id, editable);
+                            return;
+                        }
                         self.tool_controls(ui);
                         let doc = self.doc.as_ref().unwrap();
                         if self.histogram {
@@ -114,6 +129,9 @@ impl Voir {
                         }
                     });
             });
+        if let Some(mapping) = applied {
+            self.edit(Edit::Curves(mapping));
+        }
     }
     fn tool_controls(&mut self, ui: &mut Ui) {
         if self.tool == Tool::Crop {
@@ -153,7 +171,25 @@ fn rule(ui: &mut Ui) {
         .hline(r.x_range(), r.center().y, Stroke::new(1.0_f32, LINE));
 }
 
-fn section(ui: &mut Ui, title: &str) {
+/// A text tab, in the accent color and underlined while `active`.
+pub(super) fn tab(ui: &mut Ui, label: impl Into<String>, active: bool) -> egui::Response {
+    let color = if active { ACCENT } else { SUB };
+    let button =
+        egui::Button::new(RichText::new(label).size(13.).color(color)).frame_when_inactive(false);
+    let response = ui.add(button);
+    if active {
+        ui.painter().hline(
+            response.rect.x_range(),
+            response.rect.bottom(),
+            Stroke::new(2.0_f32, ACCENT),
+        );
+    }
+
+    response
+}
+
+/// An uppercase section title followed by a hairline.
+pub(super) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(11.);
     ui.horizontal(|ui| {
         ui.label(
@@ -349,22 +385,7 @@ impl Details {
                 (Page::Exif, format!("Tags  {}", metadata.tags.len())),
                 (Page::Raw, "Developer".into()),
             ] {
-                let active = self.page == page;
-                let btn = egui::Button::new(RichText::new(label).size(13.).color(if active {
-                    ACCENT
-                } else {
-                    SUB
-                }))
-                .frame_when_inactive(false);
-                let r = ui.add(btn);
-                if active {
-                    ui.painter().hline(
-                        r.rect.x_range(),
-                        r.rect.bottom(),
-                        Stroke::new(2.0_f32, ACCENT),
-                    );
-                }
-                if r.clicked() {
+                if tab(ui, label, self.page == page).clicked() {
                     self.page = page;
                 }
             }

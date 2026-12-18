@@ -1,11 +1,16 @@
-//! The Curves dialog: edits a [`Curves`] set over the image's histogram, previews it on the
-//! canvas, and hands back a compiled [`Mapping`] to apply as one edit.
+//! The Curves page of the inspector panel: edits a [`Curves`] set over the image's histogram,
+//! previews it on the canvas, and hands back a compiled [`Mapping`] to apply as one edit.
 //!
 //! The preview maps a downscaled copy of the image on the UI thread whenever the curves change.
-//! It is drawn instead of the tiles, so dragging never invalidates the tile cache.
+//! It is drawn over the tiles, so dragging never invalidates the tile cache.
 
-use super::{ACCENT, MUTED};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use super::{
+    ACCENT,
+    inspector::{LINE, SUB, section, tab},
+};
+use eframe::egui::{
+    self, Align, Color32, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 use image::RgbaImage;
 use std::sync::Arc;
 use voir::{
@@ -15,8 +20,8 @@ use voir::{
 
 /// Longest side of the preview copy, in pixels.
 const PREVIEW_SIDE: u32 = 1600;
-/// Side of the curve editor, in points.
-const EDITOR_SIDE: f32 = 280.0;
+/// Largest side of the square curve editor, in points; it shrinks with the panel.
+const EDITOR_SIDE: f32 = 360.0;
 /// How close, in points, the pointer must be to grab a point.
 const GRAB_RADIUS: f32 = 10.0;
 /// Colors of the three channel histograms when all are shown at once.
@@ -31,15 +36,7 @@ type Source = (u64, u64);
 /// Per-channel histogram bins, as [`curves::histogram`] returns them.
 type Bins = [[u32; 256]; 3];
 
-/// What the dialog asks the app to do.
-pub(super) enum Outcome {
-    /// Apply this mapping as an edit.
-    Apply(Arc<Mapping>),
-    /// The dialog was closed.
-    Close,
-}
-
-/// State of the open Curves dialog.
+/// State of the open Curves page.
 pub(super) struct Dialog {
     /// The curves being edited.
     curves: Curves,
@@ -76,95 +73,103 @@ impl Dialog {
         self.preview.as_ref().map(egui::TextureHandle::id)
     }
 
-    /// Shows the dialog for `doc`, opened under `id`. `editable` enables Apply.
-    pub(super) fn show(
+    /// Lays out the page for `doc`, opened under `id`, in the inspector panel. `editable`
+    /// enables Apply, which returns the compiled curves to record as an edit.
+    pub(super) fn ui(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut Ui,
         doc: &Document,
         id: u64,
         editable: bool,
-    ) -> Option<Outcome> {
+    ) -> Option<Arc<Mapping>> {
         let source = (id, doc.revision);
-        let mut open = true;
-        let mut outcome = None;
-        egui::Window::new("Curves")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                self.controls(ui);
-                let histogram = self.histogram(doc, source);
-                self.stale |= self.editor(ui, &histogram);
-                outcome = self.buttons(ui, editable);
-            });
-        if !open {
-            return Some(Outcome::Close);
-        }
+        self.controls(ui);
+        let histogram = self.histogram(doc, source);
+        self.stale |= self.editor(ui, &histogram);
+        let applied = self.buttons(ui, editable);
+        self.refresh_preview(ui.ctx(), doc, source);
 
-        self.refresh_preview(ctx, doc, source);
-        outcome
+        applied
     }
 
-    /// The color space selector and the channel tabs.
+    /// The color space and channel tabs.
     fn controls(&mut self, ui: &mut Ui) {
-        egui::ComboBox::from_label("Color space")
-            .selected_text(self.curves.space.label())
-            .show_ui(ui, |ui| {
-                for space in Space::ALL {
-                    self.stale |= ui
-                        .selectable_value(&mut self.curves.space, space, space.label())
-                        .changed();
-                }
-            });
+        section(ui, "COLOR SPACE");
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            for space in Space::ALL {
+                if tab(ui, space.label(), self.curves.space == space).clicked()
+                    && self.curves.space != space
+                {
+                    self.curves.space = space;
+                    self.stale = true;
+                }
+            }
+        });
+        section(ui, "CHANNEL");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
             let space = self.curves.space;
             let names = std::iter::once(space.master_label()).chain(space.channels());
             for (index, name) in names.enumerate() {
-                if ui.selectable_label(self.channel == index, name).clicked() {
+                if tab(ui, name, self.channel == index).clicked() {
                     self.channel = index;
                     self.drag = None;
                 }
             }
         });
-        ui.label(
-            RichText::new("Drag to add or move points · double-click a point to remove it")
-                .small()
-                .color(MUTED),
-        );
+        ui.add_space(6.);
     }
 
-    /// Reset and Apply. Returns [`Outcome::Apply`] when Apply was clicked.
-    fn buttons(&mut self, ui: &mut Ui, editable: bool) -> Option<Outcome> {
-        let mut outcome = None;
+    /// Reset and Apply. Returns the compiled curves when Apply was clicked.
+    fn buttons(&mut self, ui: &mut Ui, editable: bool) -> Option<Arc<Mapping>> {
+        let mut applied = None;
+        ui.add_space(6.);
         ui.horizontal(|ui| {
-            if ui.button("Reset curve").clicked() {
+            let quiet = |text| {
+                egui::Button::new(RichText::new(text).size(12.).color(SUB))
+                    .frame_when_inactive(false)
+            };
+            if ui.add(quiet("Reset curve")).clicked() {
                 *self.curve_mut() = Curve::default();
                 self.stale = true;
             }
 
-            if ui.button("Reset all").clicked() {
-                self.curves = Curves {
-                    space: self.curves.space,
-                    ..Curves::default()
-                };
-                self.stale = true;
+            if ui.add(quiet("Reset all")).clicked() {
+                self.reset();
             }
 
-            let apply = egui::Button::new(RichText::new("Apply curves").color(ACCENT));
-            if ui
-                .add_enabled(editable && !self.curves.is_identity(), apply)
-                .clicked()
-            {
-                outcome = Some(Outcome::Apply(Arc::new(self.curves.compile())));
-                self.curves = Curves {
-                    space: self.curves.space,
-                    ..Curves::default()
-                };
-                self.stale = true;
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let apply = egui::Button::new(RichText::new("Apply").strong().color(ACCENT))
+                    .fill(Color32::from_rgb(50, 62, 43))
+                    .min_size(vec2(84., 30.));
+                if ui
+                    .add_enabled(editable && !self.curves.is_identity(), apply)
+                    .on_hover_text("Apply the curves to the image as one undo step")
+                    .clicked()
+                {
+                    applied = Some(Arc::new(self.curves.compile()));
+                    self.reset();
+                }
+            });
         });
+        ui.label(
+            RichText::new("Drag to add or move points. Double-click a point to remove it.")
+                .size(12.)
+                .color(SUB),
+        );
 
-        outcome
+        applied
+    }
+
+    /// Returns every curve to identity, keeping the color space.
+    fn reset(&mut self) {
+        self.curves = Curves {
+            space: self.curves.space,
+            ..Curves::default()
+        };
+        self.drag = None;
+        self.stale = true;
     }
 
     /// The curve on screen.
@@ -199,14 +204,16 @@ impl Dialog {
     /// Draws the curve over the histogram and handles point editing. Returns whether the
     /// curve changed.
     fn editor(&mut self, ui: &mut Ui, histogram: &Bins) -> bool {
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(EDITOR_SIDE, EDITOR_SIDE), Sense::click_and_drag());
+        let side = ui.available_width().min(EDITOR_SIDE);
+        let (outer, response) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+        ui.painter()
+            .rect_filled(outer, 6, Color32::from_rgb(15, 17, 20));
+        let rect = outer.shrink(8.);
         let changed = self.edit_points(&response, rect);
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0_f32, Color32::from_rgb(15, 17, 20));
+        let painter = ui.painter_at(outer);
         for n in 1..4 {
             let offset = n as f32 * rect.width() / 4.0;
-            let stroke = Stroke::new(1.0_f32, Color32::from_rgb(40, 44, 51));
+            let stroke = Stroke::new(1.0_f32, LINE);
             painter.vline(rect.left() + offset, rect.y_range(), stroke);
             painter.hline(rect.x_range(), rect.top() + offset, stroke);
         }
@@ -283,22 +290,29 @@ impl Dialog {
         };
         for &channel in &channels {
             let color = if channels.len() == 1 {
-                Color32::from_gray(90)
+                Color32::from_gray(120)
             } else {
-                CHANNEL_COLORS[channel].gamma_multiply(0.5)
+                CHANNEL_COLORS[channel]
             };
-            let maximum = histogram[channel].iter().copied().max().unwrap_or(1).max(1) as f32;
-            let points = histogram[channel]
+            let heights = smoothed(&histogram[channel]);
+            let maximum = heights.iter().copied().fold(1.0, f32::max);
+            let points: Vec<Pos2> = heights
                 .iter()
                 .enumerate()
-                .map(|(i, &count)| {
+                .map(|(i, &height)| {
                     pos2(
                         rect.left() + i as f32 / 255.0 * rect.width(),
-                        rect.bottom() - (count as f32 / maximum).sqrt() * rect.height(),
+                        rect.bottom() - (height / maximum).sqrt() * rect.height(),
                     )
                 })
                 .collect();
-            painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
+            let fill = Stroke::new(rect.width() / 255.0 + 0.5, color.gamma_multiply(0.12));
+            for point in &points {
+                painter.vline(point.x, point.y..=rect.bottom(), fill);
+            }
+
+            let line = Stroke::new(1.0_f32, color.gamma_multiply(0.6));
+            painter.add(egui::Shape::line(points, line));
         }
     }
 
@@ -357,6 +371,15 @@ impl Dialog {
             }
         }
     }
+}
+
+/// Histogram bins smoothed with a [1, 2, 1] kernel, so 8-bit quantization of smooth gradients
+/// does not draw as a comb of alternating bin heights.
+fn smoothed(bins: &[u32; 256]) -> [f32; 256] {
+    std::array::from_fn(|i| {
+        let at = |j: usize| bins[j.min(255)] as f32;
+        (at(i.saturating_sub(1)) + 2.0 * at(i) + at(i + 1)) / 4.0
+    })
 }
 
 /// A copy of `image` no larger than [`PREVIEW_SIDE`] on its longest side.

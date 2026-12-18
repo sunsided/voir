@@ -727,7 +727,6 @@ impl Voir {
             || self.resize
             || self.settings
             || self.adjustments
-            || self.curves.is_some()
         {
             self.alt_pending = false;
             self.alt_held = false;
@@ -1306,7 +1305,6 @@ impl Voir {
                 });
             self.adjustments = open;
         }
-        self.curves_dialog(ctx);
         if self.resize {
             let mut open = true;
             egui::Window::new("Resize image")
@@ -1555,20 +1553,6 @@ impl Voir {
                     }
                 });
             });
-        }
-    }
-
-    /// Shows the Curves dialog, applies its curves as an edit, and closes it on request.
-    fn curves_dialog(&mut self, ctx: &egui::Context) {
-        let editable = self.editable();
-        let (Some(dialog), Some(doc)) = (&mut self.curves, &self.doc) else {
-            self.curves = None;
-            return;
-        };
-        match dialog.show(ctx, doc, self.id, editable) {
-            Some(curves::Outcome::Apply(mapping)) => self.edit(Edit::Curves(mapping)),
-            Some(curves::Outcome::Close) => self.curves = None,
-            None => {}
         }
     }
 

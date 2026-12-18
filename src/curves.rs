@@ -55,15 +55,15 @@ impl Space {
     pub fn channels(self) -> [&'static str; 3] {
         match self {
             Self::Srgb | Self::Linear => ["Red", "Green", "Blue"],
-            Self::Oklab => ["Lightness (L)", "Green–red (a)", "Blue–yellow (b)"],
+            Self::Oklab => ["Lightness", "Green–red", "Blue–yellow"],
         }
     }
 
     /// What the master curve acts on in this space.
     pub fn master_label(self) -> &'static str {
         match self {
-            Self::Srgb | Self::Linear => "RGB (all channels)",
-            Self::Oklab => "Master (lightness)",
+            Self::Srgb | Self::Linear => "RGB",
+            Self::Oklab => "Master",
         }
     }
 }
