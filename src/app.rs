@@ -88,7 +88,7 @@ impl ViewOptions {
                 None => return action.label().into(),
             },
         };
-        format!("{}  {}", if checked { "✓" } else { "  " }, action.label())
+        format!("{}  {}", if checked { "✔" } else { "   " }, action.label())
     }
 }
 
@@ -704,9 +704,11 @@ impl Voir {
     fn menus(&mut self, ui: &mut egui::Ui) {
         for (label, _, actions) in shortcuts::MENUS {
             ui.menu_button(*label, |ui| {
-                for action in *actions {
-                    self.menu_item(ui, *action);
-                }
+                scroll_menu(ui, |ui| {
+                    for action in *actions {
+                        self.menu_item(ui, *action);
+                    }
+                });
             });
         }
     }
@@ -880,26 +882,36 @@ impl Voir {
                             .show(|ui| {
                                 ui.set_min_width(248.0);
                                 ui.spacing_mut().button_padding = egui::vec2(12., 8.);
-                                for (i, action) in shortcuts::MENUS[menu.root].2.iter().enumerate()
-                                {
-                                    let item = ui.add(
-                                        egui::Button::new(self.view.menu_label(*action))
-                                            .shortcut_text(
-                                                self.bindings
-                                                    .iter()
-                                                    .find(|b| b.action == *action)
-                                                    .map(Binding::text)
-                                                    .unwrap_or_default(),
-                                            )
-                                            .selected(*row == i),
-                                    );
-                                    if item.hovered() && moved {
-                                        *row = i;
+                                let stepped = ui.input(|i| {
+                                    i.key_pressed(egui::Key::ArrowUp)
+                                        || i.key_pressed(egui::Key::ArrowDown)
+                                });
+                                scroll_menu(ui, |ui| {
+                                    for (i, action) in
+                                        shortcuts::MENUS[menu.root].2.iter().enumerate()
+                                    {
+                                        let item = ui.add(
+                                            egui::Button::new(self.view.menu_label(*action))
+                                                .shortcut_text(
+                                                    self.bindings
+                                                        .iter()
+                                                        .find(|b| b.action == *action)
+                                                        .map(Binding::text)
+                                                        .unwrap_or_default(),
+                                                )
+                                                .selected(*row == i),
+                                        );
+                                        if item.hovered() && moved {
+                                            *row = i;
+                                        }
+                                        if stepped && *row == i {
+                                            item.scroll_to_me(None);
+                                        }
+                                        if item.clicked() {
+                                            selected = Some(*action);
+                                        }
                                     }
-                                    if item.clicked() {
-                                        selected = Some(*action);
-                                    }
-                                }
+                                });
                             });
                         dismiss |= !open;
                     }
@@ -2085,4 +2097,13 @@ mod tests {
         app.request(Pending::Close, &ctx);
         assert!(app.allow_close);
     }
+}
+
+/// Lays out menu items in a vertical scroll area no taller than the window, so a menu taller
+/// than the window can still reach its last item. egui then moves the popup to fit on screen.
+fn scroll_menu(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let room = ui.ctx().content_rect().height() - 48.0;
+    egui::ScrollArea::vertical()
+        .max_height(room.max(80.0))
+        .show(ui, add_contents);
 }
