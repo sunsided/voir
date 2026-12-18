@@ -37,7 +37,7 @@ sudo apt update && sudo apt install voir
 Each binary embeds its dependency tree ([cargo auditable](https://github.com/rust-secure-code/cargo-auditable)), so `cargo audit bin voir` works on it. The `.cdx.json` next to each download is the CycloneDX SBOM extracted from that binary. Each downloaded file has its own build provenance attestation:
 
 ```sh
-gh attestation verify voir_0.1.0-1_amd64.deb --repo sunsided/voir
+gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 ```
 
 ## Controls
