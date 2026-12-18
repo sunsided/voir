@@ -1,15 +1,17 @@
 # Pages: build the signed apt repository and the landing page from the .deb files of a
-# release, and deploy both to GitHub Pages. Stable release tags call it with their tag;
-# changes to the site on main, and manual runs, rebuild it from the latest release.
+# release, and deploy both to GitHub Pages. The release workflow dispatches it with the new
+# stable tag; changes to the site on main, and manual runs without a tag, use the latest
+# release. It always runs on main: a reusable-workflow call does not receive the
+# github-pages environment's signing secrets.
 name: Pages
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       tag:
-        description: Release tag whose .deb files to publish.
+        description: Release tag whose .deb files to publish (default the latest release).
         type: string
-        required: true
+        required: false
   push:
     branches: [main]
     paths:
@@ -17,7 +19,6 @@ on:
       - scripts/apt-repo.sh
       - assets/voir.svg
       - .github/workflows/pages.yml
-  workflow_dispatch:
 
 permissions: {}
 
