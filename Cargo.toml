@@ -61,5 +61,6 @@ winit = { version = "0.30", default-features = false, features = ["wayland-csd-a
 url = "2.5"
 
 # GNOME routes drops to just one data device. Share egui-winit's clipboard device.
+# Upstream takes bug fixes only, so UriDrops lives on the fork's feature/uri-drops branch.
 [patch.crates-io]
-smithay-clipboard = { path = "vendor/smithay-clipboard" }
+smithay-clipboard = { git = "https://github.com/sunsided/smithay-clipboard", rev = "f712b0c8d268b3e6b53ed544d62b65377c69db94" }
