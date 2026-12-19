@@ -733,8 +733,14 @@ mod tests {
         assert_eq!(c.eval(0.25), 0.0);
         assert!((c.eval(0.5) - 0.5).abs() < 1e-6);
         assert_eq!(c.eval(0.9), 1.0);
-        assert!(!Curve::levels(0.25, 1.0).is_identity());
         assert!(Curve::levels(0.0, 1.0).is_identity());
+
+        // Only the black point moved: below it clips to black, above it stretches to white.
+        let black = Curve::levels(0.4, 1.0);
+        assert!(!black.is_identity());
+        assert_eq!(black.eval(0.2), 0.0);
+        assert!((black.eval(0.7) - 0.5).abs() < 1e-6);
+        assert_eq!(black.eval(1.0), 1.0);
     }
 
     #[test]
