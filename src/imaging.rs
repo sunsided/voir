@@ -498,6 +498,32 @@ pub fn save(
     Ok(())
 }
 
+/// How long [`optimized_png`] tries for a smaller PNG. A 24 MP photo needs about 9 s on 4 cores.
+const PNG_OPTIMIZE_TIME: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Encodes `img` as the smallest PNG oxipng finds at its default level: it reduces the image to
+/// grayscale, a palette or no alpha channel where that loses nothing, tries the row filters and
+/// compresses with libdeflate.
+///
+/// Trials stop after [`PNG_OPTIMIZE_TIME`]; the best PNG found by then is kept, so very large
+/// images still save in reasonable time.
+fn optimized_png(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let raw = oxipng::RawImage::new(
+        img.width(),
+        img.height(),
+        oxipng::ColorType::RGBA,
+        oxipng::BitDepth::Eight,
+        img.as_raw().clone(),
+    )
+    .map_err(|e| e.to_string())?;
+    let options = oxipng::Options {
+        timeout: Some(PNG_OPTIMIZE_TIME),
+        ..oxipng::Options::from_preset(2)
+    };
+    raw.create_optimized_png(&options)
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) fn encode(
     out: &mut dyn crate::codecs::WriteSeek,
     pixels: &Pixels,
@@ -518,6 +544,10 @@ pub(crate) fn encode(
             }
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality)
                 .encode_image(&rgb)
+                .map_err(|e| e.to_string())?;
+        }
+        ExportFormat::Png if optimize => {
+            out.write_all(&optimized_png(img)?)
                 .map_err(|e| e.to_string())?;
         }
         ExportFormat::Png => {
@@ -564,6 +594,37 @@ pub(crate) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pixels` encoded as `format` with `optimize` on or off.
+    fn encoded(pixels: &Pixels, format: ExportFormat, optimize: bool) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let options = crate::codecs::ExportOptions {
+            quality: 85,
+            optimize,
+        };
+        encode(&mut out, pixels, format, options).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn optimized_png_is_lossless_and_smaller() {
+        // Opaque and few colors, so oxipng can drop the alpha channel and use a palette.
+        let img = RgbaImage::from_fn(96, 64, |x, y| {
+            image::Rgba([(x / 8 * 20) as u8, (y / 8 * 30) as u8, 90, 255])
+        });
+        let pixels = Pixels::new(img.clone());
+        let fast = encoded(&pixels, ExportFormat::Png, false);
+        let small = encoded(&pixels, ExportFormat::Png, true);
+        assert!(
+            small.len() < fast.len(),
+            "{} >= {}",
+            small.len(),
+            fast.len()
+        );
+        let decoded = image::load_from_memory(&small).unwrap().to_rgba8();
+        assert_eq!(decoded, img);
+    }
+
     #[test]
     fn edits_and_histogram_preserve_pixels() {
         let img = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([(x + y * 3) as u8, 0, 0, 255]));
