@@ -2,7 +2,7 @@ use eframe::egui::{self, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use voir::tiles::Channel;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Open,
     Export,
@@ -15,6 +15,8 @@ pub enum Action {
     Adjust,
     /// Open the Curves dialog.
     Curves,
+    /// Open the command palette, a searchable list of every action.
+    CommandPalette,
     /// Stretch the tonal range over the full scale, as one edit.
     AutoContrast,
     /// Show or hide the Palette page for indexed images.
@@ -91,6 +93,7 @@ impl Action {
             Self::Invert => "Invert colors",
             Self::Adjust => "Brightness / contrast…",
             Self::Curves => "Curves…",
+            Self::CommandPalette => "Command palette…",
             Self::AutoContrast => "Auto contrast",
             Self::Palette => "Palette and display…",
             Self::FlipH => "Flip horizontally",
@@ -245,7 +248,10 @@ pub fn defaults() -> Vec<Binding> {
         (Grayscale, Key::G, true, true),
         (Invert, Key::I, true, true),
         (Adjust, Key::B, true, false),
-        (Curves, Key::K, true, false),
+        (Curves, Key::K, true, true),
+        (CommandPalette, Key::K, true, false),
+        (CommandPalette, Key::Slash, true, false),
+        (CommandPalette, Key::P, true, true),
         (AutoContrast, Key::L, true, true),
         (Palette, Key::P, true, false),
     ]
@@ -253,6 +259,39 @@ pub fn defaults() -> Vec<Binding> {
     .map(|(a, k, c, s)| Binding::new(a, k, c, s))
     .collect()
 }
+/// Brings bindings saved by an older release up to date: moves shortcuts whose defaults
+/// changed, and gives actions the saved set does not know yet their default shortcuts, leaving
+/// a default unbound where the user already uses its keys.
+pub fn upgrade(bindings: &mut Vec<Binding>) {
+    // Curves moved from Ctrl+K to Ctrl+Shift+K when the command palette took Ctrl+K.
+    for binding in bindings.iter_mut() {
+        if binding.action == Action::Curves
+            && binding.key == Key::K.name()
+            && binding.command
+            && !binding.shift
+            && !binding.alt
+        {
+            binding.shift = true;
+        }
+    }
+    // New releases can introduce actions without invalidating existing bindings. An action
+    // new to the saved set gets all of its default shortcuts.
+    let known: Vec<Action> = bindings.iter().map(|b| b.action).collect();
+    for mut default in defaults() {
+        if !known.contains(&default.action) {
+            if bindings.iter().any(|b| {
+                b.key == default.key
+                    && b.command == default.command
+                    && b.shift == default.shift
+                    && b.alt == default.alt
+            }) {
+                default.key.clear();
+            }
+            bindings.push(default);
+        }
+    }
+}
+
 pub fn pressed(ctx: &egui::Context, bindings: &[Binding]) -> Option<Action> {
     ctx.input(|i| {
         i.events.iter().find_map(|e| {
@@ -320,6 +359,7 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
         "View",
         Key::V,
         &[
+            Entry::Item(Action::CommandPalette),
             Entry::Item(Action::Fit),
             Entry::Item(Action::Actual),
             Entry::Item(Action::Minimap),
@@ -388,3 +428,63 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
     ),
     ("Preferences", Key::P, &[Entry::Item(Action::Settings)]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bindings a release before the command palette saved: Curves on Ctrl+K.
+    fn before_palette() -> Vec<Binding> {
+        let mut saved: Vec<Binding> = defaults()
+            .into_iter()
+            .filter(|b| b.action != Action::CommandPalette)
+            .collect();
+        let curves = saved
+            .iter_mut()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        curves.shift = false;
+        saved
+    }
+
+    #[test]
+    fn upgrading_moves_curves_off_ctrl_k_and_adds_every_palette_shortcut() {
+        let mut bindings = before_palette();
+        upgrade(&mut bindings);
+        let curves = bindings
+            .iter()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        assert_eq!(
+            curves.text(),
+            Binding::new(Action::Curves, Key::K, true, true).text()
+        );
+
+        let palette: Vec<_> = bindings
+            .iter()
+            .filter(|b| b.action == Action::CommandPalette)
+            .collect();
+        assert_eq!(palette.len(), 3);
+        assert!(
+            palette.iter().all(|b| !b.key.is_empty()),
+            "no default collides"
+        );
+        assert!(palette[0].matches(Key::K, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn upgrading_keeps_a_custom_curves_shortcut() {
+        let mut bindings = before_palette();
+        let curves = bindings
+            .iter_mut()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        curves.key = Key::U.name().into();
+        upgrade(&mut bindings);
+        let curves = bindings
+            .iter()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        assert!(curves.matches(Key::U, Modifiers::COMMAND));
+    }
+}
