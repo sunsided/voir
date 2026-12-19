@@ -40,6 +40,8 @@ impl NativeMenu {
         self.commands.clear();
         let menu = Menu::new();
         let app = Submenu::new("voir", true);
+        let about = MenuItem::new("About voir", true, None);
+        self.commands.push((about.id().clone(), Action::About));
         let settings = MenuItem::new(
             "Settings…",
             true,
@@ -63,6 +65,8 @@ impl NativeMenu {
         );
         self.commands.push((quit.id().clone(), Action::Close));
         app.append_items(&[
+            &about,
+            &PredefinedMenuItem::separator(),
             &settings,
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),

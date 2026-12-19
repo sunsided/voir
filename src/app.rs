@@ -1,3 +1,4 @@
+mod about;
 mod commands;
 mod curves;
 mod histogram;
@@ -208,6 +209,8 @@ pub struct Voir {
     contrast: f32,
     /// The open Curves dialog, if any.
     curves: Option<curves::Dialog>,
+    /// The About window, while it is open.
+    about: Option<about::About>,
     /// The Palette page of the open indexed image, if it is one.
     retro: Option<retro::Page>,
     /// The user closed the Palette page; it stays closed for the next indexed images.
@@ -332,6 +335,7 @@ impl Voir {
             brightness: 0,
             contrast: 0.0,
             curves: None,
+            about: None,
             retro: None,
             palette_closed: false,
         };
@@ -688,8 +692,10 @@ impl Voir {
                 || self.resize
                 || self.adjustments
                 || self.curves.is_some()
+                || self.about.is_some()
             {
                 self.curves = None;
+                self.about = None;
                 self.adjustments = false;
                 self.settings = false;
                 self.export = false;
@@ -822,6 +828,12 @@ impl Voir {
             }
             Action::Interface => self.toggle_menu(ctx),
             Action::Settings => self.settings = !self.settings,
+            Action::About => {
+                self.about = match self.about {
+                    Some(_) => None,
+                    None => Some(about::About::default()),
+                };
+            }
             _ => {}
         }
     }
@@ -1675,6 +1687,11 @@ impl Voir {
             if !self.dialog && !self.saving {
                 self.export &= open;
             }
+        }
+        if let Some(about) = &mut self.about
+            && !about.show(ctx)
+        {
+            self.about = None;
         }
         if self.settings {
             let mut open = true;
