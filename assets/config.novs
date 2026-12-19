@@ -12,6 +12,9 @@ record Config:
 record ViewOptions:
   # Show the minimap while the image is larger than the window.
   minimap: bool = true
+  # Draw a grid between image pixels when zoomed in far: every tenth pixel from
+  # [`navigation::TENS_FROM`], every pixel from [`navigation::ONES_FROM`] points per pixel.
+  pixel_grid: bool = true
   # Draw a checkerboard behind transparent pixels.
   checkerboard: bool = true
   # Let the desktop show through transparent pixels, where the window system allows it.

@@ -97,3 +97,122 @@ pub(super) fn minimap(
     }
     None
 }
+
+/// Points per image pixel from which [`pixel_grid`] draws every tenth pixel boundary.
+pub(super) const TENS_FROM: f32 = 4.0;
+
+/// Points per image pixel from which [`pixel_grid`] also draws every pixel boundary.
+pub(super) const ONES_FROM: f32 = 8.0;
+
+/// Every tenth line while only those are drawn.
+const TENS: Color32 = Color32::from_rgba_premultiplied(48, 48, 48, 72);
+
+/// Every tenth line once every pixel has a line, so the tens still stand out.
+const TENS_BOLD: Color32 = Color32::from_rgba_premultiplied(72, 72, 72, 120);
+
+/// The line between single pixels.
+const ONES: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 44);
+
+/// The zoom actually shown for the requested `zoom`, in points per image pixel.
+///
+/// Magnified, an image pixel covers a whole number of physical pixels (`ppp` per point), so every
+/// pixel is drawn as an equal square; reduced views keep any zoom.
+pub(super) fn snap(zoom: f32, ppp: f32) -> f32 {
+    let physical = zoom * ppp;
+    if physical <= 1.0 {
+        return zoom;
+    }
+
+    physical.round().max(1.0) / ppp
+}
+
+/// Where an image of `size` pixels centered at `center` lands at `zoom`, its corner moved onto
+/// the physical pixel grid so pixel edges fall on screen pixel edges.
+pub(super) fn image_rect(center: egui::Pos2, size: Vec2, zoom: f32, ppp: f32) -> Rect {
+    let corner = center - size * zoom / 2.0;
+    let corner = egui::pos2(
+        (corner.x * ppp).round() / ppp,
+        (corner.y * ppp).round() / ppp,
+    );
+
+    Rect::from_min_size(corner, size * zoom)
+}
+
+/// Which lines [`pixel_grid`] draws at `zoom` points per image pixel: none, every tenth, or every
+/// tenth stronger plus every single one.
+fn grid_lines(zoom: f32, index: i64) -> Option<Color32> {
+    let tenth = index % 10 == 0;
+    match (zoom >= ONES_FROM, zoom >= TENS_FROM, tenth) {
+        (true, _, true) => Some(TENS_BOLD),
+        (true, _, false) => Some(ONES),
+        (false, true, true) => Some(TENS),
+        _ => None,
+    }
+}
+
+/// Draws one-physical-pixel lines on the pixel boundaries of `image` that lie within `clip`, at
+/// `zoom` points per image pixel. Nothing is drawn below [`TENS_FROM`].
+pub(super) fn pixel_grid(painter: &egui::Painter, image: Rect, clip: Rect, zoom: f32, ppp: f32) {
+    let visible = image.intersect(clip);
+    if zoom < TENS_FROM || !visible.is_positive() {
+        return;
+    }
+
+    let width = 1.0 / ppp;
+    let first = |from: f32, to: f32| ((to - from) / zoom).floor() as i64;
+    let last = |from: f32, to: f32| ((to - from) / zoom).ceil() as i64;
+    for i in first(image.min.x, visible.min.x)..=last(image.min.x, visible.max.x) {
+        let x = image.min.x + i as f32 * zoom;
+        if let Some(color) = grid_lines(zoom, i)
+            && x > visible.min.x
+            && x < visible.max.x
+        {
+            let line = Rect::from_x_y_ranges(x..=x + width, visible.y_range());
+            painter.rect_filled(line, 0, color);
+        }
+    }
+    for i in first(image.min.y, visible.min.y)..=last(image.min.y, visible.max.y) {
+        let y = image.min.y + i as f32 * zoom;
+        if let Some(color) = grid_lines(zoom, i)
+            && y > visible.min.y
+            && y < visible.max.y
+        {
+            let line = Rect::from_x_y_ranges(visible.x_range(), y..=y + width);
+            painter.rect_filled(line, 0, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnified_zoom_snaps_to_whole_physical_pixels() {
+        assert_eq!(snap(0.37, 1.0), 0.37);
+        assert_eq!(snap(1.0, 1.0), 1.0);
+        assert_eq!(snap(1.4, 1.0), 1.0);
+        assert_eq!(snap(2.6, 1.0), 3.0);
+        // At 2 physical pixels per point, half steps are whole physical pixels.
+        assert_eq!(snap(1.3, 2.0), 1.5);
+        assert_eq!(snap(0.4, 2.0), 0.4);
+    }
+
+    #[test]
+    fn image_corner_lands_on_a_physical_pixel() {
+        let rect = image_rect(egui::pos2(100.3, 50.7), Vec2::new(5.0, 3.0), 3.0, 1.25);
+        assert_eq!(rect.size(), Vec2::new(15.0, 9.0));
+        for v in [rect.min.x, rect.min.y] {
+            assert!(((v * 1.25).round() - v * 1.25).abs() < 1e-4, "{v}");
+        }
+    }
+
+    #[test]
+    fn grid_shows_nothing_then_tens_then_tens_and_ones() {
+        assert_eq!(grid_lines(2.0, 10), None);
+        assert_eq!(grid_lines(TENS_FROM, 10), Some(TENS));
+        assert_eq!(grid_lines(TENS_FROM, 3), None);
+        assert_eq!(grid_lines(ONES_FROM, 20), Some(TENS_BOLD));
+        assert_eq!(grid_lines(ONES_FROM, 3), Some(ONES));
+    }
+}

@@ -56,6 +56,10 @@ pub(crate) struct ViewOptions {
     /// Show the minimap while the image is larger than the window.
     #[nova(default = "true")]
     pub(crate) minimap: bool,
+    /// Draw a grid between image pixels when zoomed in far: every tenth pixel from
+    /// [`navigation::TENS_FROM`], every pixel from [`navigation::ONES_FROM`] points per pixel.
+    #[nova(default = "true")]
+    pub(crate) pixel_grid: bool,
     /// Draw a checkerboard behind transparent pixels.
     #[nova(default = "true")]
     pub(crate) checkerboard: bool,
@@ -81,6 +85,7 @@ impl Default for ViewOptions {
     fn default() -> Self {
         Self {
             minimap: true,
+            pixel_grid: true,
             checkerboard: true,
             transparent: false,
             tint_channel: false,
@@ -115,6 +120,7 @@ impl ViewOptions {
         let checked = match action {
             Action::Minimap => self.minimap,
             Action::Checkerboard => self.checkerboard,
+            Action::PixelGrid => self.pixel_grid,
             Action::Transparent => self.transparent,
             Action::Seamless => self.seamless,
             Action::ResizeWindow => self.resize_window,
@@ -780,6 +786,7 @@ impl Voir {
             }
             Action::Minimap => self.view.minimap = !self.view.minimap,
             Action::Checkerboard => self.view.checkerboard = !self.view.checkerboard,
+            Action::PixelGrid => self.view.pixel_grid = !self.view.pixel_grid,
             Action::Transparent => self.view.transparent = !self.view.transparent,
             Action::Seamless => {
                 self.view.seamless = !self.view.seamless;
@@ -1179,7 +1186,8 @@ impl Voir {
                             RichText::new(if let Some(camera) = &self.camera {
                                 format!("{:.0}° FOV", camera.degrees())
                             } else {
-                                format!("{:.0}%", self.zoom * 100.0)
+                                let ppp = ui.ctx().pixels_per_point();
+                                format!("{:.0}%", navigation::snap(self.zoom, ppp) * 100.0)
                             })
                             .monospace()
                             .color(ACCENT),
@@ -1364,12 +1372,14 @@ impl Voir {
                         )
                     });
                     if factor != 1. {
-                        let old = self.zoom;
-                        self.zoom = (old * factor).clamp(0.001, 128.);
+                        // The raw zoom accumulates small steps; the view shows it snapped.
+                        let ppp = ui.ctx().pixels_per_point();
+                        let old = navigation::snap(self.zoom, ppp);
+                        self.zoom = (self.zoom * factor).clamp(0.001, 128.);
+                        let new = navigation::snap(self.zoom, ppp);
                         self.fit = false;
                         if let Some(pointer) = pointer {
-                            self.pan +=
-                                (pointer - area.center() - self.pan) * (1. - self.zoom / old);
+                            self.pan += (pointer - area.center() - self.pan) * (1. - new / old);
                         }
                     }
                     if scroll != Vec2::ZERO {
@@ -1384,7 +1394,9 @@ impl Voir {
                         }
                     }
                 }
-                let image_rect = Rect::from_center_size(area.center() + self.pan, size * self.zoom);
+                let ppp = ui.ctx().pixels_per_point();
+                let zoom = navigation::snap(self.zoom, ppp);
+                let image_rect = navigation::image_rect(area.center() + self.pan, size, zoom, ppp);
                 let painter = ui.painter_at(area);
                 // A restrained checkerboard communicates alpha without stealing attention.
                 let visible = image_rect.intersect(area);
@@ -1440,13 +1452,17 @@ impl Voir {
                     painter.rect_filled(image_rect.intersect(area), 0, Color32::from_gray(37));
                     painter.image(preview, image_rect, full, Color32::WHITE);
                 }
+                // Above previews, below tool overlays such as guides and the crop frame.
+                if self.view.pixel_grid {
+                    navigation::pixel_grid(&painter, image_rect, area, zoom, ppp);
+                }
                 let to_pixel = |p: Pos2| {
                     Pos2::new(
-                        ((p.x - image_rect.min.x) / self.zoom).clamp(0.0, size.x),
-                        ((p.y - image_rect.min.y) / self.zoom).clamp(0.0, size.y),
+                        ((p.x - image_rect.min.x) / zoom).clamp(0.0, size.x),
+                        ((p.y - image_rect.min.y) / zoom).clamp(0.0, size.y),
                     )
                 };
-                let from_pixel = |p: Pos2| image_rect.min + p.to_vec2() * self.zoom;
+                let from_pixel = |p: Pos2| image_rect.min + p.to_vec2() * zoom;
                 let panning = ui.input(|i| {
                     i.key_down(egui::Key::Space)
                         || i.pointer.button_down(egui::PointerButton::Middle)
@@ -1455,7 +1471,7 @@ impl Voir {
                 let guiding = self.tool == Tool::Ruler
                     && self
                         .rulers
-                        .show(ui, &response, image_rect, self.zoom, interactive);
+                        .show(ui, &response, image_rect, zoom, interactive);
                 if matches!(self.tool, Tool::Ruler | Tool::Crop)
                     && interactive
                     && !guiding
@@ -2126,7 +2142,9 @@ mod tests {
         );
         frame(&mut app, vec![wheel(Modifiers::NONE)]);
         assert!(app.zoom > 1. && !app.fit);
-        assert!(((offset - app.pan) / app.zoom - offset).length() < 0.001);
+        // The point under the pointer stays put at the zoom actually shown.
+        let shown = navigation::snap(app.zoom, ctx.pixels_per_point());
+        assert!(((offset - app.pan) / shown - offset).length() < 0.001);
         let (zoom, pan) = (app.zoom, app.pan);
         frame(&mut app, vec![wheel(Modifiers::SHIFT)]);
         assert_eq!(app.pan, pan + vec2(40., 0.));
@@ -2136,6 +2154,13 @@ mod tests {
         assert_eq!(app.zoom, zoom);
         frame(&mut app, vec![Event::Zoom(1.5)]);
         assert_eq!(app.zoom, zoom * 1.5);
+        let pan = app.pan;
+        frame(&mut app, vec![Event::Zoom(2.0)]);
+        let before = navigation::snap(zoom * 1.5, ctx.pixels_per_point());
+        let after = navigation::snap(app.zoom, ctx.pixels_per_point());
+        assert!(after > before, "{before} -> {after}");
+        let anchor = (offset - pan) / before;
+        assert!(((offset - app.pan) / after - anchor).length() < 0.001);
     }
 
     #[cfg(target_os = "linux")]

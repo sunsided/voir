@@ -36,6 +36,8 @@ pub enum Action {
     Minimap,
     Panorama,
     Checkerboard,
+    /// Draw a grid between image pixels when zoomed in far.
+    PixelGrid,
     Transparent,
     /// Fit images edge to edge instead of keeping a margin around them.
     Seamless,
@@ -115,6 +117,7 @@ impl Action {
             Self::Panorama => "Insta360 spherical view",
             Self::Minimap => "Zoom minimap",
             Self::Checkerboard => "Checkerboard",
+            Self::PixelGrid => "Pixel grid",
             Self::Transparent => "Transparent window",
             Self::Seamless => "Seamless fit",
             Self::ResizeWindow => "Resize window to each image",
@@ -374,6 +377,7 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
             Entry::Item(Action::Minimap),
             Entry::Item(Action::Panorama),
             Entry::Item(Action::Checkerboard),
+            Entry::Item(Action::PixelGrid),
             Entry::Item(Action::Seamless),
             Entry::Item(Action::ResizeWindow),
             Entry::Item(Action::Transparent),

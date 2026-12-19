@@ -78,6 +78,8 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+, | Rebind shortcuts (persisted between launches) |
 | Escape | Dismiss active tool/window, otherwise close; protect unsaved edits |
 
+Zoomed in, every image pixel is drawn as a sharp square of whole screen pixels: magnified views snap to whole screen pixels per image pixel and sample without smoothing, while reduced views stay smooth. From 4 screen points per pixel a faint grid marks every tenth pixel; from 8 it marks every pixel, with every tenth line stronger. Turn it off with **View → Pixel grid**.
+
 The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. The window wraps each image snugly: it takes the image's size, or is scaled down with it to fit the screen, so the image fills it edge to edge; it never gets smaller than its minimum size, 640 × 440 unless [configured](#configuration), so smaller images keep bars. Turn off **View → Resize window to each image** to fit only the first image and keep the window's size while browsing, or **View → Seamless fit** to keep a margin around the image. The View menu's settings are saved in the [configuration file](#configuration). Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
 
 Drag down from the top ruler for a horizontal guide or right from the left ruler for a vertical guide. Drag a guide to reposition it or return it to a ruler to remove it. Guides follow the image as you zoom and pan. They stay with the current image when you hide the rulers and never appear in exports.
