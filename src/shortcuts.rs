@@ -83,6 +83,8 @@ pub enum Action {
     Fullscreen,
     Interface,
     Settings,
+    /// Show name, version, copyright and the licenses of bundled crates.
+    About,
     Close,
 }
 impl Action {
@@ -141,6 +143,7 @@ impl Action {
             Self::Interface => "Show interface",
             Self::Fullscreen => "Fullscreen",
             Self::Settings => "Keyboard shortcuts",
+            Self::About => "About voir",
             Self::Close => "Close",
         }
     }
@@ -435,6 +438,7 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
         ],
     ),
     ("Preferences", Key::P, &[Entry::Item(Action::Settings)]),
+    ("Help", Key::H, &[Entry::Item(Action::About)]),
 ];
 
 #[cfg(test)]
