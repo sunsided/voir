@@ -400,6 +400,15 @@ struct Token {
     display: Display,
 }
 
+/// How tiles are sampled: nearest-neighbor when magnified, so every image pixel stays a sharp
+/// square, and linear when reduced, so downscaled views stay smooth.
+const PIXELS: egui::TextureOptions = egui::TextureOptions {
+    magnification: egui::TextureFilter::Nearest,
+    minification: egui::TextureFilter::Linear,
+    wrap_mode: egui::TextureWrapMode::ClampToEdge,
+    mipmap_mode: None,
+};
+
 struct Batch {
     generation: u64,
     token: Token,
@@ -581,7 +590,7 @@ impl Renderer {
             let texture = ctx.load_texture(
                 format!("tile-{}-{}-{}", tile.key.level, tile.key.x, tile.key.y),
                 tile.color,
-                egui::TextureOptions::LINEAR,
+                PIXELS,
             );
             self.cache.insert(
                 tile.key,
