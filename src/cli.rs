@@ -6,14 +6,15 @@
 use std::{ffi::OsString, path::PathBuf};
 
 /// One-line usage, shown in the help text and after a usage error.
-pub const USAGE: &str = "Usage: voir [--software] [--] [IMAGE]";
+pub const USAGE: &str = "Usage: voir [--software] [--] [IMAGE | FOLDER]";
 
 /// What the command line asks the binary to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     /// Open the viewer, with the image to show first, if any.
     Run {
-        /// The image to open; relative paths are resolved against the working directory later.
+        /// The image to open, or a folder to open the first image of; relative paths are resolved
+        /// against the working directory later.
         path: Option<PathBuf>,
         /// Select a CPU rendering adapter instead of a GPU.
         software: bool,

@@ -157,7 +157,7 @@ impl Backend {
                 .name("voir-directory".into())
                 .spawn(move || {
                     while let Some((id, path)) = queue.take() {
-                        let result = catalog::scan(&path, id, &latest, &registry);
+                        let result = catalog::scan(catalog::folder(&path), id, &latest, &registry);
                         if latest.load(Ordering::Relaxed) == id {
                             if tx.send(Event::Catalog(id, result)).is_err() {
                                 break;

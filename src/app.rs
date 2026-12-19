@@ -349,8 +349,19 @@ impl Voir {
             retro: None,
             palette_closed: false,
         };
-        if let Some(path) = path {
-            app.open(path);
+        match path {
+            Some(dir) if dir.is_dir() => {
+                let latest = std::sync::atomic::AtomicU64::new(0);
+                match voir::catalog::scan(&dir, 0, &latest, &app.backend.registry) {
+                    Ok(files) => match files.into_iter().next() {
+                        Some(first) => app.open(first),
+                        None => app.error = Some(format!("No images in {}", dir.display())),
+                    },
+                    Err(e) => app.error = Some(format!("{}: {e}", dir.display())),
+                }
+            }
+            Some(path) => app.open(path),
+            None => {}
         }
         app
     }
