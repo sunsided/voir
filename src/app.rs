@@ -55,6 +55,11 @@ struct ViewOptions {
     transparent: bool,
     /// Show a single red, green or blue channel in its own color instead of gray.
     tint_channel: bool,
+    /// Fit images edge to edge, and size a fresh window to the image's aspect ratio, instead of
+    /// keeping a margin around them.
+    seamless: bool,
+    /// In the seamless view, resize the window to every image opened, not only the first.
+    resize_window: bool,
     /// The channel on screen; every session starts with the composite image.
     #[serde(skip)]
     channel: voir::tiles::Channel,
@@ -67,6 +72,8 @@ impl Default for ViewOptions {
             checkerboard: true,
             transparent: false,
             tint_channel: false,
+            seamless: true,
+            resize_window: true,
             channel: voir::tiles::Channel::Composite,
         }
     }
@@ -84,11 +91,21 @@ impl ViewOptions {
             },
         }
     }
+    /// Space kept free around a fitted image.
+    fn fit_margin(&self) -> Vec2 {
+        if self.seamless {
+            Vec2::ZERO
+        } else {
+            navigation::FIT_MARGIN
+        }
+    }
     fn menu_label(&self, action: Action) -> String {
         let checked = match action {
             Action::Minimap => self.minimap,
             Action::Checkerboard => self.checkerboard,
             Action::Transparent => self.transparent,
+            Action::Seamless => self.seamless,
+            Action::ResizeWindow => self.resize_window,
             Action::ChannelTint => self.tint_channel,
             _ => match action.channel() {
                 Some(channel) => self.channel == channel,
@@ -99,8 +116,11 @@ impl ViewOptions {
     }
 }
 
-/// Smallest window the interface lays out comfortably in.
+/// Smallest window the interface lays out comfortably in. Fitting the window to an image never
+/// shrinks it below this, so smaller images keep bars.
 pub const MIN_WINDOW: Vec2 = Vec2::new(640., 440.);
+/// Share of the monitor a snugly fitted window may take, leaving room for panels and docks.
+const MONITOR_SHARE: f32 = 0.92;
 
 pub struct Voir {
     #[cfg(target_os = "linux")]
@@ -361,8 +381,14 @@ impl Voir {
             }
         }
     }
-    /// Shrinks a fresh window to show the image at 100 %, never below a comfortable working size.
-    /// Never grows it, and leaves maximized or fullscreen windows alone.
+    /// Sizes the window to the image, leaving maximized and fullscreen windows alone.
+    ///
+    /// In the seamless view the window wraps the image at 100 %, growing or shrinking, and an
+    /// image larger than [`MONITOR_SHARE`] of the monitor is scaled down to fit there, keeping its
+    /// aspect ratio, so the image fills the window without bars. This happens for the first image
+    /// and, unless [`ViewOptions::resize_window`] is off, for every image opened after it.
+    /// Without the seamless view only a fresh window shrinks to show the image with a margin.
+    /// The window never goes below [`MIN_WINDOW`].
     fn fit_window(&mut self, ctx: &egui::Context, window: Vec2) {
         if !self.fit_window || !self.canvas.is_positive() {
             return;
@@ -376,9 +402,21 @@ impl Voir {
         let (w, h) = doc.pixels.image.dimensions();
         let image = Vec2::new(w as f32, h as f32) / ctx.pixels_per_point();
         let chrome = window - self.canvas.size();
-        let target = (image + navigation::FIT_MARGIN + chrome)
-            .min(window)
-            .max(MIN_WINDOW);
+        let target = if self.view.seamless {
+            let decorations = match (viewport.outer_rect, viewport.inner_rect) {
+                (Some(outer), Some(inner)) => outer.size() - inner.size(),
+                _ => Vec2::ZERO,
+            };
+            let screen = viewport
+                .monitor_size
+                .map_or(window, |monitor| monitor * MONITOR_SHARE - decorations);
+            let room = screen - chrome;
+            let scale = (room.x / image.x).min(room.y / image.y).min(1.);
+            (image * scale + chrome).max(MIN_WINDOW)
+        } else {
+            let margin = self.view.fit_margin();
+            (image + margin + chrome).min(window).max(MIN_WINDOW)
+        };
         if target != window {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
         }
@@ -407,7 +445,8 @@ impl Voir {
                         Ok(loaded) => {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
-                            self.fit_window = self.doc.is_none();
+                            self.fit_window = self.doc.is_none()
+                                || (self.view.seamless && self.view.resize_window);
                             let closed = self.palette_closed;
                             self.retro = loaded
                                 .indexed
@@ -701,6 +740,14 @@ impl Voir {
             Action::Minimap => self.view.minimap = !self.view.minimap,
             Action::Checkerboard => self.view.checkerboard = !self.view.checkerboard,
             Action::Transparent => self.view.transparent = !self.view.transparent,
+            Action::Seamless => {
+                self.view.seamless = !self.view.seamless;
+                self.fit_window = self.view.seamless;
+            }
+            Action::ResizeWindow => {
+                self.view.resize_window = !self.view.resize_window;
+                self.fit_window = self.view.seamless && self.view.resize_window;
+            }
             Action::ChannelTint => self.view.tint_channel = !self.view.tint_channel,
             _ if let Some(channel) = action.channel() => self.view.channel = channel,
             Action::Resize if self.editable() => {
@@ -1157,7 +1204,7 @@ impl Voir {
                         let size = texture.size_vec2();
                         let rect = Rect::from_center_size(
                             area.center(),
-                            size * navigation::fit(area, size),
+                            size * navigation::fit(area, size, self.view.fit_margin()),
                         );
                         ui.painter().image(
                             texture.id(),
@@ -1257,7 +1304,7 @@ impl Voir {
                     doc.pixels.image.height() as f32,
                 );
                 if self.fit {
-                    self.zoom = navigation::fit(area, size).min(1.);
+                    self.zoom = navigation::fit(area, size, self.view.fit_margin()).min(1.);
                 }
                 if response.hovered() && self.pending.is_none() && !self.loading {
                     let ((factor, scroll), pointer, delta, pan_key) = ui.input(|i| {

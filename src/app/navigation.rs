@@ -1,12 +1,13 @@
 use super::ACCENT;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, Vec2, emath::RectTransform, vec2};
 
-/// Space kept free around an image fitted to the canvas.
+/// Space kept free around an image fitted to the canvas, unless the view is seamless.
 pub(super) const FIT_MARGIN: Vec2 = vec2(64., 80.);
 
-pub(super) fn fit(area: Rect, size: Vec2) -> f32 {
-    ((area.width() - FIT_MARGIN.x) / size.x)
-        .min((area.height() - FIT_MARGIN.y) / size.y)
+/// The zoom that fits an image of `size` into `area` with `margin` left free around it.
+pub(super) fn fit(area: Rect, size: Vec2, margin: Vec2) -> f32 {
+    ((area.width() - margin.x) / size.x)
+        .min((area.height() - margin.y) / size.y)
         .max(0.001)
 }
 
@@ -54,7 +55,8 @@ pub(super) fn minimap(
     image: Rect,
     texture: egui::TextureId,
 ) -> Option<Vec2> {
-    if area.contains_rect(image) || area.size().min_elem() < 100. {
+    // The tolerance keeps an image fitted edge to edge from counting as overflowing by rounding.
+    if area.expand(1.).contains_rect(image) || area.size().min_elem() < 100. {
         return None;
     }
     let limit = (area.size() * 0.25).min(vec2(180., 120.));

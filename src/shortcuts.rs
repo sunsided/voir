@@ -37,6 +37,10 @@ pub enum Action {
     Panorama,
     Checkerboard,
     Transparent,
+    /// Fit images edge to edge instead of keeping a margin around them.
+    Seamless,
+    /// In the seamless view, resize the window to every image opened.
+    ResizeWindow,
     Picker,
     Fit,
     Actual,
@@ -110,6 +114,8 @@ impl Action {
             Self::Minimap => "Zoom minimap",
             Self::Checkerboard => "Checkerboard",
             Self::Transparent => "Transparent window",
+            Self::Seamless => "Seamless fit",
+            Self::ResizeWindow => "Resize window to each image",
             Self::Picker => "Color picker",
             Self::Fit => "Fit to window",
             Self::Actual => "Actual size",
@@ -365,6 +371,8 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
             Entry::Item(Action::Minimap),
             Entry::Item(Action::Panorama),
             Entry::Item(Action::Checkerboard),
+            Entry::Item(Action::Seamless),
+            Entry::Item(Action::ResizeWindow),
             Entry::Item(Action::Transparent),
             Entry::Item(Action::Palette),
             Entry::Item(Action::Fullscreen),
