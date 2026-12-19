@@ -37,18 +37,43 @@ struct Command {
 pub(super) struct Palette {
     /// The text typed so far.
     query: String,
-    /// The highlighted row among the matches.
+    /// The highlighted match, counted from the first match.
     row: usize,
+    /// The first match shown; the list shows [`ROWS`] matches from here, always including `row`.
+    first: usize,
     /// Whether the text field still needs keyboard focus, on the first frame.
     focus: bool,
 }
 
 impl Palette {
+    /// Moves the highlight one match down and/or up among `count` matches, wrapping around, and
+    /// scrolls the shown matches so the highlighted one stays in view.
+    fn step(&mut self, count: usize, down: bool, up: bool) {
+        if count == 0 {
+            self.row = 0;
+            self.first = 0;
+            return;
+        }
+
+        if down {
+            self.row = (self.row + 1) % count;
+        }
+        if up {
+            self.row = (self.row + count - 1) % count;
+        }
+        self.row = self.row.min(count - 1);
+        self.first = self
+            .first
+            .min(self.row)
+            .max((self.row + 1).saturating_sub(ROWS));
+    }
+
     /// A palette with an empty query.
     pub(super) fn new() -> Self {
         Self {
             query: String::new(),
             row: 0,
+            first: 0,
             focus: true,
         }
     }
@@ -135,16 +160,7 @@ pub(super) fn show(
         return Outcome::Close;
     }
 
-    let count = found.len().min(ROWS);
-    if count > 0 {
-        if down {
-            palette.row = (palette.row + 1) % count;
-        }
-        if up {
-            palette.row = (palette.row + count - 1) % count;
-        }
-    }
-    palette.row = palette.row.min(count.saturating_sub(1));
+    palette.step(found.len(), down, up);
     if enter && let Some(command) = found.get(palette.row) {
         return Outcome::Run(command.action);
     }
@@ -167,7 +183,8 @@ pub(super) fn show(
                 })
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);
-                    rows(ui, palette, &found[..count], label, shortcut)
+                    let shown = palette.first..found.len().min(palette.first + ROWS);
+                    rows(ui, palette, &found[shown], label, shortcut)
                 })
                 .inner
         });
@@ -202,6 +219,7 @@ fn rows(
     }
     if field.changed() {
         palette.row = 0;
+        palette.first = 0;
     }
     ui.add_space(4.);
     ui.painter().hline(
@@ -217,6 +235,7 @@ fn rows(
 
     let mut clicked = None;
     for (i, command) in found.iter().enumerate() {
+        let i = palette.first + i;
         let highlighted = i == palette.row;
         let response = egui::Frame::new()
             .fill(if highlighted { HIGHLIGHT } else { FILL })
@@ -252,6 +271,26 @@ fn rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_arrows_reach_every_match_and_keep_it_in_view() {
+        let mut palette = Palette::new();
+        let count = ROWS + 5;
+        for _ in 0..ROWS + 2 {
+            palette.step(count, true, false);
+        }
+        assert_eq!(palette.row, ROWS + 2);
+        assert_eq!(palette.first, 3);
+
+        palette.step(count, false, true);
+        assert_eq!((palette.row, palette.first), (ROWS + 1, 3));
+        for _ in 0..ROWS + 1 {
+            palette.step(count, false, true);
+        }
+        assert_eq!((palette.row, palette.first), (0, 0));
+        palette.step(count, false, true);
+        assert_eq!((palette.row, palette.first), (count - 1, count - ROWS));
+    }
+
     use super::*;
 
     #[test]
