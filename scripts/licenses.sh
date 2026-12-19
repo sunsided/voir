@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 # The same order on every machine, whatever its locale.
 export LC_ALL=C
 
-cargo tree --locked --color never -e normal,build --target all --prefix none --format '{p}	{l}' |
+# Release builds enable wayland-dnd, so list what they ship.
+cargo tree --locked --color never --features wayland-dnd -e normal,build --target all --prefix none --format '{p}	{l}' |
     # cargo tree marks repeated subtrees and proc macros after the license; drop the marks.
     sed -e 's/ (\*)$//' -e 's/ (proc-macro)$//' |
     # "name v1.2.3 (path)" becomes "name", "1.2.3"; voir itself is the root and left out.

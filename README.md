@@ -4,10 +4,14 @@ A quiet Rust / egui image viewer. Open a file immediately; discover its neighbor
 
 ```sh
 # Rust 1.98+, NASM on x86/x86_64 (AVIF decoder assembly)
-cargo run --release -- /path/to/image.jpg
-cargo run --release -- --software /path/to/image.jpg
-cargo test
+cargo run --release --features wayland-dnd -- /path/to/image.jpg
+cargo run --release --features wayland-dnd -- --software /path/to/image.jpg
+cargo test --features wayland-dnd
 ```
+
+The `wayland-dnd` feature receives file drops on Wayland through a patched smithay-clipboard (see `Cargo.toml`); winit 0.30 has no Wayland drag and drop of its own. Without the feature, drops work on X11, Windows and macOS only. `task build`, `task run`, `task test` and `task lint` turn it on.
+
+`cargo install voir` installs the latest release from crates.io. That build leaves out `wayland-dnd`, because crates.io can't carry the patched dependency, so files can't be dropped onto it under Wayland; use the `.deb`, AppImage or tarball for that.
 
 The native application uses wgpu for display and CPU workers for decoding, editing and encoding. `--software` selects a CPU adapter: on Linux install Mesa's Vulkan software driver (lavapipe). A graphics card is not required, but a working window system and graphics API implementation are. Windows and macOS use eframe's native backends; those platforms have not yet been exercised here. Linux file dialogs use the desktop portal.
 

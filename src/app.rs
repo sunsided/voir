@@ -139,7 +139,7 @@ impl ViewOptions {
 const MONITOR_SHARE: f32 = 0.92;
 
 pub struct Voir {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
     wayland_dnd: Option<smithay_clipboard::UriDrops>,
     backend: Backend,
     doc: Option<Document>,
@@ -275,7 +275,7 @@ impl Voir {
         shortcuts::upgrade(&mut bindings);
         let repaint = ctx.clone();
         let mut app = Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
             wayland_dnd: smithay_clipboard::UriDrops::attach(cc, {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
@@ -1955,7 +1955,7 @@ impl Voir {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
     fn wayland_input(&mut self, input: &mut egui::RawInput, uris: std::io::Result<String>) {
         match uris.and_then(|list| dropped_path(&list)) {
             Ok(path) => input.dropped_files.push(egui::DroppedFile {
@@ -1967,7 +1967,7 @@ impl Voir {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
 fn dropped_path(list: &str) -> std::io::Result<PathBuf> {
     let path = list
         .lines()
@@ -1998,7 +1998,7 @@ impl eframe::App for Voir {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         if let Some(uris) = self.wayland_dnd.as_ref().and_then(|dnd| dnd.take()) {
             self.wayland_input(input, uris);
@@ -2220,7 +2220,7 @@ mod tests {
         assert!(((offset - app.pan) / after - anchor).length() < 0.001);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
     #[test]
     fn wayland_drops_require_a_local_file_and_keep_the_first_path() {
         let list = "# Files\r\nfile://localhost/tmp/a%20b%23.png\r\nfile:///tmp/c.png\r\n";
@@ -2236,7 +2236,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland-dnd"))]
     #[test]
     fn wayland_drop_opens_a_png_even_when_eframe_skips_painting() {
         use eframe::App;
