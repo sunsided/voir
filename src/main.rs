@@ -1,3 +1,6 @@
+// Release builds open no console window behind the viewer on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod cli;
 mod config;
@@ -6,7 +9,11 @@ mod native_menu;
 mod shortcuts;
 
 fn main() -> eframe::Result {
-    let (path, software) = match cli::parse(std::env::args_os().skip(1)) {
+    let command = cli::parse(std::env::args_os().skip(1));
+    if !matches!(command, Ok(cli::Command::Run { .. })) {
+        attach_console();
+    }
+    let (path, software) = match command {
         Ok(cli::Command::Run { path, software }) => (path, software),
         Ok(cli::Command::Help) => {
             println!("{}", cli::help());
@@ -42,7 +49,8 @@ fn main() -> eframe::Result {
             .with_transparent(true)
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size(min_window)
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(std::sync::Arc::new(icon())),
         ..Default::default()
     };
     if software {
@@ -61,4 +69,39 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::Voir::new(cc, path, store, loaded)))),
     )
+}
+
+/// The window and taskbar icon, instead of eframe's default egui logo.
+fn icon() -> eframe::egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/voir-256.png"))
+        .expect("the bundled icon is a valid PNG")
+        .into_rgba8();
+    eframe::egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+
+/// Lets `--help`, `--version` and usage errors reach the terminal that started voir.
+///
+/// A Windows GUI-subsystem program starts without a console, so its output would vanish.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: AttachConsole only takes a process id. Failing, when there is no parent
+    // console, leaves the process as it was.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// Other platforms always have their standard streams.
+#[cfg(not(windows))]
+fn attach_console() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_icon_decodes() {
+        assert_eq!(super::icon().width, 256);
+    }
 }
