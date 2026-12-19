@@ -188,9 +188,10 @@ fn hue_unit(degrees: f32) -> f32 {
 
 /// A monotone tone curve through control points on the unit square.
 ///
-/// Points are sorted by `x`, at least [`MIN_GAP`] apart, and the first and last points sit at
-/// `x = 0` and `x = 1`. Between points the curve is a monotone cubic (Fritsch–Carlson), so it
-/// never overshoots the points it passes through.
+/// Points are sorted by `x` and at least [`MIN_GAP`] apart. The first and last points are the
+/// black and white levels: inputs below the first point's `x` map to its `y`, inputs above the
+/// last point's `x` to its `y`. Between points the curve is a monotone cubic (Fritsch–Carlson),
+/// so it never overshoots the points it passes through.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     /// The control points as `[x, y]`, both in 0 to 1. Never fewer than two.
@@ -213,15 +214,42 @@ impl Curve {
 
     /// Whether the curve maps every input to itself.
     pub fn is_identity(&self) -> bool {
-        self.points.iter().all(|[x, y]| (x - y).abs() < 1e-6)
+        let ends = [self.points[0], self.points[self.points.len() - 1]];
+        ends[0][0] == 0.0
+            && ends[1][0] == 1.0
+            && self.points.iter().all(|[x, y]| (x - y).abs() < 1e-6)
     }
 
-    /// Adds a point, unless it lies within [`MIN_GAP`] of an existing one.
+    /// A straight curve from `[black, 0]` to `[white, 1]`: inputs up to `black` become 0,
+    /// inputs from `white` on become 1, and the range between is stretched over 0 to 1.
+    ///
+    /// # Panics
+    ///
+    /// If `black` is not at least [`MIN_GAP`] below `white`, or either lies outside 0 to 1.
+    pub fn levels(black: f32, white: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&black)
+                && (0.0..=1.0).contains(&white)
+                && white - black >= MIN_GAP,
+            "levels {black} and {white} must be ordered within 0 to 1"
+        );
+
+        Self {
+            points: vec![[black, 0.0], [white, 1.0]],
+        }
+    }
+
+    /// Adds a point between the end points, unless it lies within [`MIN_GAP`] of an existing
+    /// one.
     ///
     /// Returns the index of the new point.
     pub fn insert(&mut self, [x, y]: [f32; 2]) -> Option<usize> {
         let x = x.clamp(0.0, 1.0);
         let index = self.points.partition_point(|p| p[0] < x);
+        if index == 0 || index == self.points.len() {
+            return None;
+        }
+
         let too_close = |i: usize| {
             self.points
                 .get(i)
@@ -237,17 +265,18 @@ impl Curve {
 
     /// Moves point `index` to `[x, y]`, keeping it between its neighbors.
     ///
-    /// The end points only move vertically.
+    /// Moving an end point sideways sets the black or white input level.
     pub fn move_point(&mut self, index: usize, [x, y]: [f32; 2]) {
         let last = self.points.len() - 1;
-        let x = match index {
-            0 => 0.0,
-            i if i == last => 1.0,
-            i => x.clamp(
-                self.points[i - 1][0] + MIN_GAP,
-                self.points[i + 1][0] - MIN_GAP,
-            ),
+        let lowest = index
+            .checked_sub(1)
+            .map_or(0.0, |i| self.points[i][0] + MIN_GAP);
+        let highest = if index == last {
+            1.0
+        } else {
+            self.points[index + 1][0] - MIN_GAP
         };
+        let x = x.clamp(lowest, highest);
         self.points[index] = [x, y.clamp(0.0, 1.0)];
     }
 
@@ -258,10 +287,11 @@ impl Curve {
         }
     }
 
-    /// The curve's value at `x`, clamped to 0 to 1.
+    /// The curve's value at `x`, clamped to 0 to 1. Inputs beyond the end points take the end
+    /// points' values.
     pub fn eval(&self, x: f32) -> f32 {
         let points = &self.points;
-        let x = x.clamp(0.0, 1.0);
+        let x = x.clamp(points[0][0], points[points.len() - 1][0]);
         let i = points
             .partition_point(|p| p[0] <= x)
             .saturating_sub(1)
@@ -361,6 +391,60 @@ impl Curves {
             }
         }
     }
+}
+
+impl Curves {
+    /// Share of the pixels [`Self::auto`] lets clip to black and to white, each.
+    pub const AUTO_CLIP: f32 = 0.001;
+
+    /// Curves in `space` that stretch the image's tonal range over the full scale, from
+    /// `histogram` (as [`histogram`] counts it in `space`).
+    ///
+    /// The darkest and the brightest [`Self::AUTO_CLIP`] of the pixels clip; the rest is spread
+    /// evenly. Only tone changes: in RGB spaces all channels get the same master curve, so
+    /// colors keep their balance, and elsewhere the master curve acts on lightness or value.
+    /// Returns identity curves when the image already spans the scale or is a single tone.
+    pub fn auto(space: Space, histogram: &[[u32; 256]; 3]) -> Self {
+        let bins: [u64; 256] = match space.master_channel() {
+            Some(channel) => histogram[channel].map(u64::from),
+            None => std::array::from_fn(|i| histogram.iter().map(|c| u64::from(c[i])).sum()),
+        };
+        let total: u64 = bins.iter().sum();
+        let clip = (total as f32 * Self::AUTO_CLIP) as u64;
+        let master = match (
+            past_clip(&bins, clip, 0..256),
+            past_clip(&bins, clip, (0..256).rev()),
+        ) {
+            (Some(black), Some(white)) if white > black => {
+                let [black, white] = [black, white].map(|bin| bin as f32 / 255.0);
+                if black == 0.0 && white == 1.0 {
+                    Curve::default()
+                } else {
+                    Curve::levels(black, white.max(black + MIN_GAP))
+                }
+            }
+            _ => Curve::default(),
+        };
+
+        Self {
+            space,
+            master,
+            ..Self::default()
+        }
+    }
+}
+
+/// The first bin, in `order`, by which more than `clip` pixels have been counted.
+fn past_clip(bins: &[u64; 256], clip: u64, order: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut seen = 0;
+    for i in order {
+        seen += bins[i];
+        if seen > clip {
+            return Some(i);
+        }
+    }
+
+    None
 }
 
 /// A compiled curve set, ready to apply to pixels.
@@ -616,17 +700,76 @@ mod tests {
     }
 
     #[test]
-    fn editing_keeps_points_ordered_and_ends_fixed() {
+    fn editing_keeps_points_ordered_and_end_points_in_place() {
         let mut c = Curve::default();
         let i = c.insert([0.5, 0.7]).unwrap();
         assert_eq!(c.insert([0.505, 0.1]), None);
         c.move_point(i, [2.0, 2.0]);
         assert_eq!(c.points()[1], [1.0 - MIN_GAP, 1.0]);
         c.move_point(0, [0.4, 0.2]);
-        assert_eq!(c.points()[0], [0.0, 0.2]);
+        assert_eq!(c.points()[0], [0.4, 0.2], "the black level moves sideways");
+        c.move_point(0, [1.5, 0.2]);
+        let neighbor = c.points()[1][0];
+        assert_eq!(
+            c.points()[0][0],
+            neighbor - MIN_GAP,
+            "but not past its neighbor"
+        );
         c.remove(0);
-        c.remove(1);
-        assert_eq!(c.points().len(), 2);
+        c.remove(2);
+        assert_eq!(c.points().len(), 3, "end points are never removed");
+        assert_eq!(
+            c.insert([0.1, 0.1]),
+            None,
+            "nothing is inserted outside the end points"
+        );
+    }
+
+    #[test]
+    fn end_points_set_levels_and_flatten_beyond() {
+        let c = Curve::levels(0.25, 0.75);
+        assert!(!c.is_identity());
+        assert_eq!(c.eval(0.0), 0.0);
+        assert_eq!(c.eval(0.25), 0.0);
+        assert!((c.eval(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(c.eval(0.9), 1.0);
+        assert!(Curve::levels(0.0, 1.0).is_identity());
+
+        // Only the black point moved: below it clips to black, above it stretches to white.
+        let black = Curve::levels(0.4, 1.0);
+        assert!(!black.is_identity());
+        assert_eq!(black.eval(0.2), 0.0);
+        assert!((black.eval(0.7) - 0.5).abs() < 1e-6);
+        assert_eq!(black.eval(1.0), 1.0);
+    }
+
+    #[test]
+    fn auto_stretches_the_used_range_and_keeps_full_ranges() {
+        // Values 64 to 191, evenly: auto maps 64 to black and 191 to white.
+        let image = RgbaImage::from_fn(128, 1, |x, _| {
+            let v = 64 + u8::try_from(x).unwrap();
+            image::Rgba([v, v, v, 255])
+        });
+        let curves = Curves::auto(Space::Srgb, &histogram(&image, Space::Srgb));
+        let mapping = curves.compile();
+        assert_eq!(mapping.apply_pixel([64, 64, 64, 255]), [0, 0, 0, 255]);
+        assert_eq!(
+            mapping.apply_pixel([191, 191, 191, 255]),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            curves.channels,
+            <[Curve; 3]>::default(),
+            "only the master curve changes"
+        );
+
+        let full = RgbaImage::from_fn(256, 1, |x, _| {
+            let v = u8::try_from(x).unwrap();
+            image::Rgba([v, v, v, 255])
+        });
+        assert!(Curves::auto(Space::Oklab, &histogram(&full, Space::Oklab)).is_identity());
+        let flat = RgbaImage::from_pixel(4, 4, image::Rgba([90, 90, 90, 255]));
+        assert!(Curves::auto(Space::Srgb, &histogram(&flat, Space::Srgb)).is_identity());
     }
 
     #[test]

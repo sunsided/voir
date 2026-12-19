@@ -505,6 +505,19 @@ impl Voir {
             }
         }
     }
+    /// Stretches the image's tonal range over the full scale as one edit, like Auto in Curves.
+    fn auto_contrast(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let space = voir::curves::Space::Srgb;
+        let bins = voir::curves::histogram(&doc.pixels.image, space);
+        let curves = voir::curves::Curves::auto(space, &bins);
+        if curves.is_identity() {
+            self.status = "The image already spans the full tonal range".into();
+            return;
+        }
+
+        self.edit(Edit::Curves(std::sync::Arc::new(curves.compile())));
+    }
     fn edit(&mut self, op: Edit) {
         if !self.editable() {
             return;
@@ -631,6 +644,7 @@ impl Voir {
             Action::Curves if self.doc.is_some() => {
                 self.curves.get_or_insert_with(curves::Dialog::new);
             }
+            Action::AutoContrast => self.auto_contrast(),
             Action::FlipH => self.edit(Edit::FlipH),
             Action::FlipV => self.edit(Edit::FlipV),
             Action::Left => self.edit(Edit::Left),
