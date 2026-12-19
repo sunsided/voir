@@ -283,9 +283,9 @@ impl Dialog {
     /// Draws the histogram behind the curve: the selected channel, or all three for the master
     /// curve in RGB spaces.
     fn paint_histogram(&self, painter: &egui::Painter, rect: Rect, histogram: &Bins) {
-        let channels: Vec<usize> = match (self.channel, self.curves.space) {
-            (0, Space::Oklab) => vec![0],
-            (0, _) => vec![0, 1, 2],
+        let channels: Vec<usize> = match (self.channel, self.curves.space.master_channel()) {
+            (0, Some(master)) => vec![master],
+            (0, None) => vec![0, 1, 2],
             (i, _) => vec![i - 1],
         };
         for &channel in &channels {

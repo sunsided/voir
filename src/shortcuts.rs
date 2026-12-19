@@ -48,6 +48,26 @@ pub enum Action {
     ChannelAlpha,
     /// Show only the luminance.
     ChannelLuminance,
+    /// Show only the Oklab lightness.
+    ChannelOklabLightness,
+    /// Show only the Oklab a (green–red).
+    ChannelOklabA,
+    /// Show only the Oklab b (blue–yellow).
+    ChannelOklabB,
+    /// Show only the Oklab chroma.
+    ChannelOklabChroma,
+    /// Show only the Oklab hue.
+    ChannelOklabHue,
+    /// Show only the HSL/HSV hue.
+    ChannelHue,
+    /// Show only the HSL saturation.
+    ChannelHslSaturation,
+    /// Show only the HSL lightness.
+    ChannelHslLightness,
+    /// Show only the HSV saturation.
+    ChannelHsvSaturation,
+    /// Show only the HSV value.
+    ChannelHsvValue,
     /// Toggle showing a single color channel in its own color instead of gray.
     ChannelTint,
     Undo,
@@ -93,6 +113,16 @@ impl Action {
             Self::ChannelBlue => "Blue channel",
             Self::ChannelAlpha => "Alpha channel",
             Self::ChannelLuminance => "Luminance",
+            Self::ChannelOklabLightness => "Oklab lightness",
+            Self::ChannelOklabA => "Oklab a (green–red)",
+            Self::ChannelOklabB => "Oklab b (blue–yellow)",
+            Self::ChannelOklabChroma => "Oklab chroma",
+            Self::ChannelOklabHue => "Oklab hue",
+            Self::ChannelHue => "HSL/HSV hue",
+            Self::ChannelHslSaturation => "HSL saturation",
+            Self::ChannelHslLightness => "HSL lightness",
+            Self::ChannelHsvSaturation => "HSV saturation",
+            Self::ChannelHsvValue => "HSV value",
             Self::ChannelTint => "Tint single channel",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -111,6 +141,16 @@ impl Action {
             Self::ChannelBlue => Some(Channel::Blue),
             Self::ChannelAlpha => Some(Channel::Alpha),
             Self::ChannelLuminance => Some(Channel::Luminance),
+            Self::ChannelOklabLightness => Some(Channel::OklabLightness),
+            Self::ChannelOklabA => Some(Channel::OklabA),
+            Self::ChannelOklabB => Some(Channel::OklabB),
+            Self::ChannelOklabChroma => Some(Channel::OklabChroma),
+            Self::ChannelOklabHue => Some(Channel::OklabHue),
+            Self::ChannelHue => Some(Channel::Hue),
+            Self::ChannelHslSaturation => Some(Channel::HslSaturation),
+            Self::ChannelHslLightness => Some(Channel::HslLightness),
+            Self::ChannelHsvSaturation => Some(Channel::HsvSaturation),
+            Self::ChannelHsvValue => Some(Channel::HsvValue),
             _ => None,
         }
     }
@@ -271,16 +311,32 @@ pub const MENUS: &[(&str, Key, &[Action])] = &[
             Action::Panorama,
             Action::Checkerboard,
             Action::Transparent,
+            Action::Palette,
+            Action::Fullscreen,
+            Action::Interface,
+        ],
+    ),
+    (
+        "Channel",
+        Key::C,
+        &[
             Action::ChannelComposite,
             Action::ChannelRed,
             Action::ChannelGreen,
             Action::ChannelBlue,
             Action::ChannelAlpha,
             Action::ChannelLuminance,
+            Action::ChannelOklabLightness,
+            Action::ChannelOklabA,
+            Action::ChannelOklabB,
+            Action::ChannelOklabChroma,
+            Action::ChannelOklabHue,
+            Action::ChannelHue,
+            Action::ChannelHslSaturation,
+            Action::ChannelHslLightness,
+            Action::ChannelHsvSaturation,
+            Action::ChannelHsvValue,
             Action::ChannelTint,
-            Action::Palette,
-            Action::Fullscreen,
-            Action::Interface,
         ],
     ),
     (
