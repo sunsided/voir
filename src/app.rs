@@ -6,7 +6,7 @@ mod panorama;
 mod picker;
 mod retro;
 mod rulers;
-use crate::shortcuts::{self, Action, Binding};
+use crate::shortcuts::{self, Action, Binding, Entry};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 use voir::{
@@ -42,6 +42,8 @@ enum Deletion {
 struct Menu {
     root: usize,
     row: Option<usize>,
+    /// The highlighted row of the open submenu, if the row under `row` opened one.
+    sub: Option<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -730,11 +732,20 @@ impl Voir {
         }
     }
     fn menus(&mut self, ui: &mut egui::Ui) {
-        for (label, _, actions) in shortcuts::MENUS {
+        for (label, _, entries) in shortcuts::MENUS {
             ui.menu_button(*label, |ui| {
                 scroll_menu(ui, |ui| {
-                    for action in *actions {
-                        self.menu_item(ui, *action);
+                    for entry in *entries {
+                        match entry {
+                            Entry::Item(action) => self.menu_item(ui, *action),
+                            Entry::Submenu(title, actions) => {
+                                ui.menu_button(*title, |ui| {
+                                    for action in *actions {
+                                        self.menu_item(ui, *action);
+                                    }
+                                });
+                            }
+                        }
                     }
                 });
             });
@@ -817,36 +828,63 @@ impl Voir {
                 && let Some(root) = shortcuts::MENUS.iter().position(|(_, k, _)| *k == key)
             {
                 ctx.memory_mut(|m| m.stop_text_input());
-                self.menu = Some(Menu { root, row: Some(0) });
+                self.menu = Some(Menu {
+                    root,
+                    row: Some(0),
+                    sub: None,
+                });
             } else if let Some(menu) = &mut self.menu
                 && !modifiers.any()
             {
                 use egui::Key::*;
-                let actions = shortcuts::MENUS[menu.root].2;
+                let entries = shortcuts::MENUS[menu.root].2;
+                let submenu = menu.row.and_then(|row| match entries[row] {
+                    Entry::Submenu(_, actions) => Some(actions),
+                    Entry::Item(_) => None,
+                });
                 match key {
+                    ArrowRight if menu.sub.is_none() && submenu.is_some() => menu.sub = Some(0),
+                    ArrowLeft if menu.sub.is_some() => menu.sub = None,
                     ArrowLeft | ArrowRight => {
+                        menu.sub = None;
                         let count = shortcuts::MENUS.len();
                         menu.root =
                             (menu.root + if key == ArrowRight { 1 } else { count - 1 }) % count;
                         menu.row = menu.row.map(|_| 0);
                     }
                     ArrowUp | ArrowDown => {
-                        let count = actions.len();
-                        menu.row = Some(if key == ArrowDown {
-                            menu.row.map_or(0, |row| (row + 1) % count)
+                        if let (Some(sub), Some(actions)) = (&mut menu.sub, submenu) {
+                            *sub = step(*sub, actions.len(), key == ArrowDown);
                         } else {
-                            (menu.row.unwrap_or(0) + count - 1) % count
-                        });
+                            let count = entries.len();
+                            menu.row = Some(match menu.row {
+                                Some(row) => step(row, count, key == ArrowDown),
+                                None if key == ArrowDown => 0,
+                                None => count - 1,
+                            });
+                        }
                     }
                     Enter | Space => {
-                        if let Some(row) = menu.row {
-                            let action = actions[row];
+                        let chosen = match (menu.row, menu.sub, submenu) {
+                            (Some(_), Some(sub), Some(actions)) => Some(actions[sub]),
+                            (Some(_), None, Some(_)) => {
+                                menu.sub = Some(0);
+                                None
+                            }
+                            (Some(row), _, None) => match entries[row] {
+                                Entry::Item(action) => Some(action),
+                                Entry::Submenu(..) => None,
+                            },
+                            (None, ..) => {
+                                menu.row = Some(0);
+                                None
+                            }
+                        };
+                        if let Some(action) = chosen {
                             self.menu = None;
                             if action != Action::Interface {
                                 self.action(action, ctx);
                             }
-                        } else {
-                            menu.row = Some(0);
                         }
                     }
                     Escape => self.menu = None,
@@ -895,13 +933,23 @@ impl Voir {
                             } else {
                                 menu.root = index;
                                 menu.row = Some(0);
+                                menu.sub = None;
                             }
                         } else if moved && response.hovered() && menu.row.is_some() && !active {
                             menu.root = index;
                             menu.row = Some(0);
+                            menu.sub = None;
                         }
                         roots.push(response);
                     }
+                    let sub = &mut menu.sub;
+                    let shortcut = |action: Action| {
+                        self.bindings
+                            .iter()
+                            .find(|b| b.action == action)
+                            .map(Binding::text)
+                            .unwrap_or_default()
+                    };
                     if let Some(row) = &mut menu.row {
                         let mut open = true;
                         egui::Popup::menu(&roots[menu.root])
@@ -914,28 +962,50 @@ impl Voir {
                                         || i.key_pressed(egui::Key::ArrowDown)
                                 });
                                 scroll_menu(ui, |ui| {
-                                    for (i, action) in
+                                    for (i, entry) in
                                         shortcuts::MENUS[menu.root].2.iter().enumerate()
                                     {
+                                        let (label, keys) = match entry {
+                                            Entry::Item(action) => {
+                                                (self.view.menu_label(*action), shortcut(*action))
+                                            }
+                                            Entry::Submenu(title, _) => {
+                                                (format!("     {title}"), "›".to_owned())
+                                            }
+                                        };
                                         let item = ui.add(
-                                            egui::Button::new(self.view.menu_label(*action))
-                                                .shortcut_text(
-                                                    self.bindings
-                                                        .iter()
-                                                        .find(|b| b.action == *action)
-                                                        .map(Binding::text)
-                                                        .unwrap_or_default(),
-                                                )
+                                            egui::Button::new(label)
+                                                .shortcut_text(keys)
                                                 .selected(*row == i),
                                         );
-                                        if item.hovered() && moved {
+                                        if item.hovered() && moved && *row != i {
                                             *row = i;
+                                            *sub = None;
                                         }
                                         if stepped && *row == i {
                                             item.scroll_to_me(None);
                                         }
-                                        if item.clicked() {
-                                            selected = Some(*action);
+                                        match entry {
+                                            Entry::Item(action) => {
+                                                if item.clicked() {
+                                                    selected = Some(*action);
+                                                }
+                                            }
+                                            Entry::Submenu(_, actions) => {
+                                                if (item.clicked() || (item.hovered() && moved))
+                                                    && sub.is_none()
+                                                {
+                                                    *sub = Some(0);
+                                                }
+                                                if *row == i
+                                                    && let Some(current) = sub
+                                                {
+                                                    selected = selected.or(submenu_popup(
+                                                        &item, actions, current, moved, &self.view,
+                                                        &shortcut,
+                                                    ));
+                                                }
+                                            }
                                         }
                                     }
                                 });
@@ -1978,6 +2048,39 @@ mod tests {
         });
     }
     #[test]
+    fn keyboard_menu_opens_and_runs_submenu_entries() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = app();
+        let none = Modifiers::NONE;
+        input(&mut app, &ctx, Modifiers::ALT, Some(Key::C));
+        let root = shortcuts::MENUS
+            .iter()
+            .position(|(title, _, _)| *title == "Channel")
+            .unwrap();
+        assert_eq!(
+            app.menu.as_ref().map(|m| (m.root, m.row, m.sub)),
+            Some((root, Some(0), None))
+        );
+
+        // Row 1 is the RGB submenu: Right opens it, Left closes it again.
+        input(&mut app, &ctx, none, Some(Key::ArrowDown));
+        input(&mut app, &ctx, none, Some(Key::ArrowRight));
+        assert_eq!(app.menu.as_ref().and_then(|m| m.sub), Some(0));
+        input(&mut app, &ctx, none, Some(Key::ArrowLeft));
+        assert_eq!(
+            app.menu.as_ref().map(|m| (m.root, m.sub)),
+            Some((root, None))
+        );
+
+        // Enter opens it too; Down moves inside it, and Enter runs the entry.
+        input(&mut app, &ctx, none, Some(Key::Enter));
+        input(&mut app, &ctx, none, Some(Key::ArrowDown));
+        input(&mut app, &ctx, none, Some(Key::Enter));
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.channel, voir::tiles::Channel::Green);
+    }
+
+    #[test]
     fn default_canvas_is_clear_and_alt_menu_supports_keyboard_navigation() {
         let (ctx, mut app) = app();
         assert!(app.menu.is_none());
@@ -2000,7 +2103,8 @@ mod tests {
             app.menu,
             Some(Menu {
                 root: 1,
-                row: Some(0)
+                row: Some(0),
+                sub: None,
             })
         );
         input(
@@ -2016,7 +2120,8 @@ mod tests {
             app.menu,
             Some(Menu {
                 root: 2,
-                row: Some(0)
+                row: Some(0),
+                sub: None,
             })
         );
     }
@@ -2133,6 +2238,52 @@ mod tests {
         app.request(Pending::Close, &ctx);
         assert!(app.allow_close);
     }
+}
+
+/// The next row after `row` in a menu of `count` rows, wrapping around; the previous one when
+/// `down` is false.
+fn step(row: usize, count: usize, down: bool) -> usize {
+    if down {
+        (row + 1) % count
+    } else {
+        (row + count - 1) % count
+    }
+}
+
+/// Shows a submenu of `actions` beside the row `anchor`, with `current` highlighted, and returns
+/// the action clicked, if any.
+fn submenu_popup(
+    anchor: &egui::Response,
+    actions: &[Action],
+    current: &mut usize,
+    moved: bool,
+    view: &ViewOptions,
+    shortcut: &dyn Fn(Action) -> String,
+) -> Option<Action> {
+    let mut clicked = None;
+    egui::Popup::menu(anchor)
+        .id(anchor.id.with("submenu"))
+        .open(true)
+        .align(egui::RectAlign::RIGHT_START)
+        .show(|ui| {
+            ui.set_min_width(248.0);
+            ui.spacing_mut().button_padding = egui::vec2(12., 8.);
+            for (i, action) in actions.iter().enumerate() {
+                let item = ui.add(
+                    egui::Button::new(view.menu_label(*action))
+                        .shortcut_text(shortcut(*action))
+                        .selected(*current == i),
+                );
+                if item.hovered() && moved {
+                    *current = i;
+                }
+                if item.clicked() {
+                    clicked = Some(*action);
+                }
+            }
+        });
+
+    clicked
 }
 
 /// Lays out menu items in a vertical scroll area no taller than the window, so a menu taller
