@@ -8,6 +8,8 @@ pub enum Action {
     Export,
     /// Moves the open image's file to the trash, after confirmation.
     Delete,
+    /// Rename the open file in its folder.
+    Rename,
     Previous,
     Next,
     Grayscale,
@@ -95,6 +97,7 @@ impl Action {
             Self::Open => "Open image",
             Self::Export => "Save as / convert",
             Self::Delete => "Move to trash…",
+            Self::Rename => "Rename…",
             Self::Previous => "Previous image",
             Self::Next => "Next image",
             Self::Grayscale => "Grayscale",
@@ -225,6 +228,7 @@ pub fn defaults() -> Vec<Binding> {
         (Open, Key::O, true, false),
         (Export, Key::S, true, true),
         (Delete, Key::Delete, false, false),
+        (Rename, Key::F2, false, false),
         (Previous, Key::ArrowLeft, false, false),
         (Next, Key::ArrowRight, false, false),
         (FlipH, Key::H, false, false),
@@ -342,6 +346,7 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
         &[
             Entry::Item(Action::Open),
             Entry::Item(Action::Export),
+            Entry::Item(Action::Rename),
             Entry::Item(Action::Delete),
             Entry::Item(Action::Previous),
             Entry::Item(Action::Next),
