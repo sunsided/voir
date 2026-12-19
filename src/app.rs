@@ -108,8 +108,13 @@ impl ViewOptions {
     }
 }
 
-/// Smallest window the interface lays out comfortably in.
+/// Smallest window the interface lays out comfortably in; a fresh window with a margin around
+/// the image never shrinks below it.
 pub const MIN_WINDOW: Vec2 = Vec2::new(640., 440.);
+/// Smallest window at all, so the seamless view can wrap small images snugly.
+pub const SMALLEST_WINDOW: Vec2 = Vec2::new(240., 160.);
+/// Share of the monitor a snugly fitted window may take, leaving room for panels and docks.
+const MONITOR_SHARE: f32 = 0.92;
 
 pub struct Voir {
     #[cfg(target_os = "linux")]
@@ -373,11 +378,13 @@ impl Voir {
             }
         }
     }
-    /// Shrinks a fresh window to show the image at 100 %, never below a comfortable working size.
-    /// Never grows it, and leaves maximized or fullscreen windows alone.
+    /// Sizes the window to the image, leaving maximized and fullscreen windows alone.
     ///
-    /// In the seamless view an image larger than the window is scaled down to fit, and the window
-    /// takes its aspect ratio, so the image fills it without bars.
+    /// In the seamless view this happens for every image opened: the window wraps the image at
+    /// 100 %, growing or shrinking, and an image larger than [`MONITOR_SHARE`] of the monitor is
+    /// scaled down to fit there, keeping its aspect ratio, so the image fills the window without
+    /// bars. Otherwise only a fresh window shrinks to show the image with a margin, never below
+    /// [`MIN_WINDOW`].
     fn fit_window(&mut self, ctx: &egui::Context, window: Vec2) {
         if !self.fit_window || !self.canvas.is_positive() {
             return;
@@ -391,16 +398,21 @@ impl Voir {
         let (w, h) = doc.pixels.image.dimensions();
         let image = Vec2::new(w as f32, h as f32) / ctx.pixels_per_point();
         let chrome = window - self.canvas.size();
-        let margin = self.view.fit_margin();
-        let room = window - chrome - margin;
-        let scale = if self.view.seamless {
-            (room.x / image.x).min(room.y / image.y).min(1.)
+        let target = if self.view.seamless {
+            let decorations = match (viewport.outer_rect, viewport.inner_rect) {
+                (Some(outer), Some(inner)) => outer.size() - inner.size(),
+                _ => Vec2::ZERO,
+            };
+            let screen = viewport
+                .monitor_size
+                .map_or(window, |monitor| monitor * MONITOR_SHARE - decorations);
+            let room = screen - chrome;
+            let scale = (room.x / image.x).min(room.y / image.y).min(1.);
+            (image * scale + chrome).max(SMALLEST_WINDOW)
         } else {
-            1.
+            let margin = self.view.fit_margin();
+            (image + margin + chrome).min(window).max(MIN_WINDOW)
         };
-        let target = (image * scale + margin + chrome)
-            .min(window)
-            .max(MIN_WINDOW);
         if target != window {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
         }
@@ -429,7 +441,7 @@ impl Voir {
                         Ok(loaded) => {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
-                            self.fit_window = self.doc.is_none();
+                            self.fit_window = self.doc.is_none() || self.view.seamless;
                             let closed = self.palette_closed;
                             self.retro = loaded
                                 .indexed
