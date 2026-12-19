@@ -162,8 +162,13 @@ pub(super) fn rename_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
     }
 
     match std::fs::hard_link(from, to) {
-        Ok(()) => std::fs::remove_file(from),
+        // Undo the link if the old name can't go, so a failed rename leaves one name behind.
+        Ok(()) => std::fs::remove_file(from).inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        }),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // shortcut: a file created at `to` after the check above is replaced; an atomic
+        // no-replace rename needs renameat2 or MoveFileExW, worth it if this race shows up.
         Err(_) => std::fs::rename(from, to),
     }
 }
