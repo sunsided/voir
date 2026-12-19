@@ -1,26 +1,28 @@
 mod app;
+mod cli;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod shortcuts;
 
 fn main() -> eframe::Result {
-    let mut path = None;
-    let mut software = false;
-    for arg in std::env::args_os().skip(1) {
-        if arg == "--software" {
-            software = true;
-        } else if arg == "--help" || arg == "-h" {
-            println!(
-                "voir — a quiet, fast image viewer\n\nUsage: voir [--software] [IMAGE]\n\n--software  Select a CPU rendering adapter (e.g. Mesa lavapipe).\n\nDrop an image or press Ctrl+O to open. Ctrl+, edits keyboard shortcuts."
-            );
-            return Ok(());
-        } else if path.is_none() {
-            path = Some(std::path::PathBuf::from(arg));
-        } else {
-            eprintln!("Usage: voir [--software] [IMAGE]");
+    let (path, software) = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(cli::Command::Run { path, software }) => (path, software),
+        Ok(cli::Command::Help) => {
+            println!("{}", cli::help());
             return Ok(());
         }
-    }
+        Ok(cli::Command::Version) => {
+            println!("voir {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!(
+                "voir: {e}\n{}\nTry 'voir --help' for more information.",
+                cli::USAGE
+            );
+            std::process::exit(2);
+        }
+    };
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(std::thread::available_parallelism().map_or(2, |n| n.get().min(4)))
         .build_global();
