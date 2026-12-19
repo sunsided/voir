@@ -243,7 +243,12 @@ mod tests {
     #[test]
     fn guides_and_measurements_share_the_canvas_in_image_coordinates() {
         let ctx = egui::Context::default();
-        let mut app = Voir::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        let mut app = Voir::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            None,
+            crate::config::Store::open(None).0,
+            crate::config::Loaded::Missing,
+        );
         let pixels = Pixels::new(image::RgbaImage::new(200, 200));
         app.doc = Some(Document::new(
             "test.png".into(),

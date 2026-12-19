@@ -7,6 +7,7 @@ mod panorama;
 mod picker;
 mod retro;
 mod rulers;
+use crate::config;
 use crate::shortcuts::{self, Action, Binding, Entry};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
@@ -47,19 +48,29 @@ struct Menu {
     sub: Option<usize>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+/// How images are shown; kept in the configuration file.
+#[derive(Clone, serde::Serialize, serde::Deserialize, novafile::NovaSchema)]
 #[serde(default)]
-struct ViewOptions {
-    minimap: bool,
-    checkerboard: bool,
-    transparent: bool,
+pub(crate) struct ViewOptions {
+    /// Show the minimap while the image is larger than the window.
+    #[nova(default = "true")]
+    pub(crate) minimap: bool,
+    /// Draw a checkerboard behind transparent pixels.
+    #[nova(default = "true")]
+    pub(crate) checkerboard: bool,
+    /// Let the desktop show through transparent pixels, where the window system allows it.
+    #[nova(default = "false")]
+    pub(crate) transparent: bool,
     /// Show a single red, green or blue channel in its own color instead of gray.
-    tint_channel: bool,
-    /// Fit images edge to edge, and size a fresh window to the image's aspect ratio, instead of
-    /// keeping a margin around them.
-    seamless: bool,
+    #[nova(default = "false")]
+    pub(crate) tint_channel: bool,
+    /// Fit images edge to edge, and size the window to the image, instead of keeping a margin
+    /// around them.
+    #[nova(default = "true")]
+    pub(crate) seamless: bool,
     /// In the seamless view, resize the window to every image opened, not only the first.
-    resize_window: bool,
+    #[nova(default = "true")]
+    pub(crate) resize_window: bool,
     /// The channel on screen; every session starts with the composite image.
     #[serde(skip)]
     channel: voir::tiles::Channel,
@@ -116,9 +127,6 @@ impl ViewOptions {
     }
 }
 
-/// Smallest window the interface lays out comfortably in. Fitting the window to an image never
-/// shrinks it below this, so smaller images keep bars.
-pub const MIN_WINDOW: Vec2 = Vec2::new(640., 440.);
 /// Share of the monitor a snugly fitted window may take, leaving room for panels and docks.
 const MONITOR_SHARE: f32 = 0.92;
 
@@ -130,6 +138,10 @@ pub struct Voir {
     tiles: voir::tiles::Renderer,
     preview: Option<egui::TextureHandle>,
     view: ViewOptions,
+    /// Window settings from the configuration file.
+    window: config::Window,
+    /// The configuration file the view and window settings are saved to.
+    config: config::Store,
     id: u64,
     scan_id: u64,
     selected: Option<PathBuf>,
@@ -164,6 +176,8 @@ pub struct Voir {
     details: inspector::Details,
     /// The first image opened in a window sizes the window to it, once its canvas has been laid out.
     fit_window: bool,
+    /// No image has loaded in this window yet; the first one sizes the window to it.
+    first_image: bool,
     canvas: Rect,
     resize: bool,
     resize_percent: bool,
@@ -201,7 +215,26 @@ pub struct Voir {
 }
 
 impl Voir {
-    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        path: Option<PathBuf>,
+        store: config::Store,
+        loaded: config::Loaded,
+    ) -> Self {
+        let (view, window) = match loaded {
+            config::Loaded::Read(config) => (config.view, config.window),
+            // Settings saved by versions before the configuration file.
+            config::Loaded::Missing => (
+                cc.storage
+                    .and_then(|s| eframe::get_value(s, "view"))
+                    .unwrap_or_default(),
+                config::Window::default(),
+            ),
+            config::Loaded::Broken(reason) => {
+                eprintln!("voir: ignoring the configuration file, using defaults: {reason}");
+                Default::default()
+            }
+        };
         let mut bindings: Vec<Binding> = cc
             .storage
             .and_then(|s| eframe::get_value(s, "shortcuts"))
@@ -238,10 +271,9 @@ impl Voir {
             backend: Backend::new(move || repaint.request_repaint()),
             doc: None,
             preview: None,
-            view: cc
-                .storage
-                .and_then(|s| eframe::get_value(s, "view"))
-                .unwrap_or_default(),
+            view,
+            window,
+            config: store,
             tiles: voir::tiles::Renderer::new(ctx.clone()),
             id: 0,
             scan_id: 0,
@@ -273,6 +305,7 @@ impl Voir {
             metadata: false,
             details: Default::default(),
             fit_window: false,
+            first_image: true,
             canvas: Rect::NOTHING,
             resize: false,
             resize_percent: false,
@@ -388,7 +421,7 @@ impl Voir {
     /// aspect ratio, so the image fills the window without bars. This happens for the first image
     /// and, unless [`ViewOptions::resize_window`] is off, for every image opened after it.
     /// Without the seamless view only a fresh window shrinks to show the image with a margin.
-    /// The window never goes below [`MIN_WINDOW`].
+    /// The window never goes below the configured [`config::Window::min_size`].
     fn fit_window(&mut self, ctx: &egui::Context, window: Vec2) {
         if !self.fit_window || !self.canvas.is_positive() {
             return;
@@ -412,10 +445,12 @@ impl Voir {
                 .map_or(window, |monitor| monitor * MONITOR_SHARE - decorations);
             let room = screen - chrome;
             let scale = (room.x / image.x).min(room.y / image.y).min(1.);
-            (image * scale + chrome).max(MIN_WINDOW)
+            (image * scale + chrome).max(self.window.min_size())
         } else {
             let margin = self.view.fit_margin();
-            (image + margin + chrome).min(window).max(MIN_WINDOW)
+            (image + margin + chrome)
+                .min(window)
+                .max(self.window.min_size())
         };
         if target != window {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
@@ -445,7 +480,7 @@ impl Voir {
                         Ok(loaded) => {
                             let spherical =
                                 loaded.metadata.lenses.is_some() && self.tool == Tool::View;
-                            self.fit_window = self.doc.is_none()
+                            self.fit_window = std::mem::take(&mut self.first_image)
                                 || (self.view.seamless && self.view.resize_window);
                             let closed = self.palette_closed;
                             self.retro = loaded
@@ -1984,8 +2019,14 @@ impl eframe::App for Voir {
         self.windows(&ctx);
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let config = config::Config {
+            view: self.view.clone(),
+            window: self.window,
+        };
+        if let Err(e) = self.config.save(&config) {
+            eprintln!("voir: could not save the configuration file: {e}");
+        }
         eframe::set_value(storage, "shortcuts", &self.bindings);
-        eframe::set_value(storage, "view", &self.view);
         eframe::set_value(storage, "saved_colors", &self.picker.saved);
     }
 }
@@ -1995,7 +2036,12 @@ mod tests {
     use super::*;
     fn app() -> (egui::Context, Voir) {
         let ctx = egui::Context::default();
-        let app = Voir::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        let app = Voir::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            None,
+            crate::config::Store::open(None).0,
+            crate::config::Loaded::Missing,
+        );
         (ctx, app)
     }
     #[test]

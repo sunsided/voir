@@ -1,0 +1,34 @@
+@schema voir-config@1.0.0
+@root Config
+
+# Everything the configuration file holds. Keys left out of the file take their defaults.
+record Config:
+  # How images are shown.
+  view: ViewOptions = {}
+  # The application window.
+  window: Window = {}
+
+# How images are shown; kept in the configuration file.
+record ViewOptions:
+  # Show the minimap while the image is larger than the window.
+  minimap: bool = true
+  # Draw a checkerboard behind transparent pixels.
+  checkerboard: bool = true
+  # Let the desktop show through transparent pixels, where the window system allows it.
+  transparent: bool = false
+  # Show a single red, green or blue channel in its own color instead of gray.
+  tint_channel: bool = false
+  # Fit images edge to edge, and size the window to the image, instead of keeping a margin
+  # around them.
+  seamless: bool = true
+  # In the seamless view, resize the window to every image opened, not only the first.
+  resize_window: bool = true
+
+# Settings of the application window.
+record Window:
+  # Smallest width of the window's content in points. Fitting the window to an image never
+  # goes below it.
+  min_width: u16 @range(320..7680) = 640
+  # Smallest height of the window's content in points. Fitting the window to an image never
+  # goes below it.
+  min_height: u16 @range(240..4320) = 440
