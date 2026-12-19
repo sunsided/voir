@@ -3,6 +3,7 @@ name = "voir"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.98"
+authors = ["Markus Mayer"]
 description = "A quiet, fast image viewer"
 license = "MIT"
 repository = "https://github.com/sunsided/voir"
@@ -31,8 +32,8 @@ oxipng = { version = "10.2.1", default-features = false, features = ["parallel"]
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 
 [package.metadata.deb]
-maintainer = "voir contributors"
-copyright = "2026 voir contributors"
+maintainer = "Markus Mayer"
+copyright = "2026 Markus Mayer"
 section = "graphics"
 # winit and wgpu dlopen these at runtime, so dpkg-shlibdeps cannot see them.
 depends = "$auto, libxkbcommon0, libwayland-client0 | libx11-6"
