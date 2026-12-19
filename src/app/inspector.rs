@@ -128,6 +128,7 @@ impl Voir {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.add_space(6.);
+                        self.tool_controls(ui);
                         if let (Some(page), Some(doc)) = (&mut self.curves, &self.doc) {
                             applied = page.ui(ui, doc, self.id, editable);
                             return;
@@ -138,7 +139,6 @@ impl Voir {
                             rendered = page.ui(ui, doc, editable);
                             return;
                         }
-                        self.tool_controls(ui);
                         let doc = self.doc.as_ref().unwrap();
                         if self.histogram {
                             histogram(ui, doc);
