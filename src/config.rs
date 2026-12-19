@@ -126,7 +126,10 @@ impl Store {
             State::Synced(saved) => patched(path, saved, &value)?,
             State::Missing => full(config)?,
         };
-        write(path, &text)?;
+        // Never write what voir itself could not read back.
+        parse(&text)?;
+        let replace = matches!(self.state, State::Synced(_));
+        write(path, &text, replace)?;
         self.state = State::Synced(value);
 
         Ok(())
@@ -241,8 +244,11 @@ fn missing_parent(file: &Value, path: &TextPath) -> Option<TextPath> {
         .find(|parent| novafile::patch::select(file, parent).is_err())
 }
 
-/// Replaces the file at `path` with `text` in one step, creating its directory if needed.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+/// Writes `text` to the file at `path` in one step, creating its directory if needed.
+///
+/// Unless `replace` is set, fails rather than overwrite a file that appeared since voir found
+/// none, such as one the user just created by hand.
+fn write(path: &Path, text: &str, replace: bool) -> Result<(), String> {
     use std::io::Write as _;
 
     let dir = path
@@ -251,7 +257,11 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    file.persist(path).map_err(|e| e.to_string())?;
+    if replace {
+        file.persist(path).map_err(|e| e.to_string())?;
+    } else {
+        file.persist_noclobber(path).map_err(|e| e.to_string())?;
+    }
 
     Ok(())
 }
@@ -332,6 +342,17 @@ mod tests {
         assert!(!read.view.minimap);
         assert!(read.view.seamless);
         assert_eq!(read.window.min_width, 800);
+    }
+
+    #[test]
+    fn a_file_created_after_starting_is_not_overwritten() {
+        let (_dir, path) = scratch("config.nova");
+        let (mut store, _) = Store::open(Some(path.clone()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "# just created\n").unwrap();
+
+        assert!(store.save(&Config::default()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# just created\n");
     }
 
     #[test]
