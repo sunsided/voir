@@ -49,7 +49,42 @@ impl Channel {
             Self::Luminance => "Luminance",
         }
     }
+
+    /// This channel's value for one unmultiplied RGBA pixel; `None` for [`Self::Composite`].
+    pub fn value(self, [r, g, b, a]: [u8; 4]) -> Option<u8> {
+        Some(match self {
+            Self::Composite => return None,
+            Self::Red => r,
+            Self::Green => g,
+            Self::Blue => b,
+            Self::Alpha => a,
+            Self::Luminance => luma(r, g, b),
+        })
+    }
+
+    /// Distribution of this channel's values over `image`, or `None` for [`Self::Composite`].
+    ///
+    /// Images above [`HISTOGRAM_SAMPLES`] pixels are sampled evenly, so the counts are relative.
+    pub fn histogram(self, image: &image::RgbaImage) -> Option<Box<[u32; 256]>> {
+        if self == Self::Composite {
+            return None;
+        }
+
+        let pixels = image.as_raw().as_chunks::<4>().0;
+        let step = pixels.len().div_ceil(HISTOGRAM_SAMPLES).max(1);
+        let mut bins = Box::new([0u32; 256]);
+        for &pixel in pixels.iter().step_by(step) {
+            if let Some(value) = self.value(pixel) {
+                bins[usize::from(value)] += 1;
+            }
+        }
+
+        Some(bins)
+    }
 }
+
+/// Most pixels [`Channel::histogram`] reads; larger images are sampled.
+const HISTOGRAM_SAMPLES: usize = 1 << 20;
 
 /// How tiles are colored: the composite image, or one channel as gray or in its own color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,13 +100,8 @@ impl Display {
     ///
     /// Single channels are shown opaque, so the values hidden under transparent pixels show too.
     pub fn color(self, [r, g, b, a]: [u8; 4]) -> egui::Color32 {
-        let value = match self.channel {
-            Channel::Composite => return egui::Color32::from_rgba_unmultiplied(r, g, b, a),
-            Channel::Red => r,
-            Channel::Green => g,
-            Channel::Blue => b,
-            Channel::Alpha => a,
-            Channel::Luminance => luma(r, g, b),
+        let Some(value) = self.channel.value([r, g, b, a]) else {
+            return egui::Color32::from_rgba_unmultiplied(r, g, b, a);
         };
         match (self.tint, self.channel) {
             (true, Channel::Red) => egui::Color32::from_rgb(value, 0, 0),
@@ -568,6 +598,19 @@ mod tests {
             egui::Color32::from_rgba_unmultiplied(200, 100, 50, 0)
         );
     }
+    #[test]
+    fn channel_histograms_count_the_viewed_values() {
+        let image = image::RgbaImage::from_fn(4, 1, |x, _| {
+            image::Rgba([if x < 3 { 200 } else { 10 }, 0, 0, 255])
+        });
+        assert!(Channel::Composite.histogram(&image).is_none());
+
+        let red = Channel::Red.histogram(&image).unwrap();
+        assert_eq!((red[200], red[10], red.iter().sum::<u32>()), (3, 1, 4));
+        let alpha = Channel::Alpha.histogram(&image).unwrap();
+        assert_eq!(alpha[255], 4);
+    }
+
     #[test]
     fn channel_tiles_cover_downsampled_levels() {
         // Fully transparent, so an alpha-weighted average would turn the color black.

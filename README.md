@@ -51,7 +51,7 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Shift+C | Crop: drag a rectangle, then Apply crop |
 | Ctrl+R | Resize in pixels or percent, optional aspect lock |
 | Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
-| Ctrl+H | RGB histogram |
+| Ctrl+H | Histogram over the image, of the channel in view (RGB when all are shown) |
 | Ctrl+P | Palette page for indexed images (PCX, IFF, Stundenglas, Koala): palette, original pixel aspect, index view and palette cycling |
 | Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB or Oklab, over the image's histogram. Applying is one undo step. |
 | Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
