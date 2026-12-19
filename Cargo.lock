@@ -4282,6 +4282,7 @@ dependencies = [
 [[package]]
 name = "smithay-clipboard"
 version = "0.7.3"
+source = "git+https://github.com/sunsided/smithay-clipboard?rev=f712b0c8d268b3e6b53ed544d62b65377c69db94#f712b0c8d268b3e6b53ed544d62b65377c69db94"
 dependencies = [
  "libc",
  "raw-window-handle",
