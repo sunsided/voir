@@ -498,6 +498,62 @@ pub fn save(
     Ok(())
 }
 
+/// Encodes `rgb` as a baseline JPEG with Huffman tables fitted to the image, about 5 % smaller
+/// than the default encoder at the same quality.
+///
+/// Progressive encoding is left off: with this encoder it made photos larger, not smaller.
+/// Decoding these files needs zune-jpeg 0.5.16 or later, which reads the non-interleaved scans
+/// the encoder writes for them; the round-trip test guards that.
+fn optimized_jpeg(
+    out: &mut dyn std::io::Write,
+    rgb: &image::RgbImage,
+    quality: u8,
+) -> Result<(), String> {
+    let too_large = || {
+        format!(
+            "JPEG allows at most 65535 × 65535 pixels, not {} × {}",
+            rgb.width(),
+            rgb.height()
+        )
+    };
+    let width = u16::try_from(rgb.width()).map_err(|_| too_large())?;
+    let height = u16::try_from(rgb.height()).map_err(|_| too_large())?;
+    let mut encoder = jpeg_encoder::Encoder::new(out, quality);
+    encoder.set_optimized_huffman_tables(true);
+    encoder
+        .encode(rgb.as_raw(), width, height, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())
+}
+
+/// After how long [`optimized_png`] starts no new trial for a smaller PNG. A 24 MP image needs
+/// about 9 s on 4 cores in total.
+const PNG_OPTIMIZE_TIME: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Encodes `img` as the smallest PNG oxipng finds at its default level: it reduces the image to
+/// grayscale, a palette or no alpha channel where that loses nothing, tries the row filters and
+/// compresses with libdeflate.
+///
+/// No new trials start after [`PNG_OPTIMIZE_TIME`], and the best PNG found by then is kept. A
+/// trial already running finishes first, so the limit is a soft one: on the largest images a
+/// save can take noticeably longer. oxipng also works on its own copy of the pixels plus
+/// candidate buffers, so it needs a few times the image's size in memory while it runs.
+fn optimized_png(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let raw = oxipng::RawImage::new(
+        img.width(),
+        img.height(),
+        oxipng::ColorType::RGBA,
+        oxipng::BitDepth::Eight,
+        img.as_raw().clone(),
+    )
+    .map_err(|e| e.to_string())?;
+    let options = oxipng::Options {
+        timeout: Some(PNG_OPTIMIZE_TIME),
+        ..oxipng::Options::from_preset(2)
+    };
+    raw.create_optimized_png(&options)
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) fn encode(
     out: &mut dyn crate::codecs::WriteSeek,
     pixels: &Pixels,
@@ -516,8 +572,16 @@ pub(crate) fn encode(
                     ((u32::from(src[c]) * a + 255 * (255 - a) + 127) / 255) as u8
                 }));
             }
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality)
-                .encode_image(&rgb)
+            if optimize {
+                optimized_jpeg(&mut *out, &rgb, quality)?;
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality)
+                    .encode_image(&rgb)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        ExportFormat::Png if optimize => {
+            out.write_all(&optimized_png(img)?)
                 .map_err(|e| e.to_string())?;
         }
         ExportFormat::Png => {
@@ -564,6 +628,62 @@ pub(crate) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pixels` encoded as `format` with `optimize` on or off.
+    fn encoded(pixels: &Pixels, format: ExportFormat, optimize: bool) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let options = crate::codecs::ExportOptions {
+            quality: 85,
+            optimize,
+        };
+        encode(&mut out, pixels, format, options).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn optimized_png_is_lossless_and_smaller() {
+        // Opaque and few colors, so oxipng can drop the alpha channel and use a palette.
+        let img = RgbaImage::from_fn(96, 64, |x, y| {
+            image::Rgba([(x / 8 * 20) as u8, (y / 8 * 30) as u8, 90, 255])
+        });
+        let pixels = Pixels::new(img.clone());
+        let fast = encoded(&pixels, ExportFormat::Png, false);
+        let small = encoded(&pixels, ExportFormat::Png, true);
+        assert!(
+            small.len() < fast.len(),
+            "{} >= {}",
+            small.len(),
+            fast.len()
+        );
+        let decoded = image::load_from_memory(&small).unwrap().to_rgba8();
+        assert_eq!(decoded, img);
+    }
+
+    #[test]
+    fn optimized_jpeg_decodes_right_and_is_smaller() {
+        // This gradient is encoded with non-interleaved 4:2:0 scans, which zune-jpeg before
+        // 0.5.16 decoded with a green tint.
+        let img = RgbaImage::from_fn(128, 96, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 2) as u8, ((x + y) % 256) as u8, 255])
+        });
+        let pixels = Pixels::new(img.clone());
+        let plain = encoded(&pixels, ExportFormat::Jpeg, false);
+        let small = encoded(&pixels, ExportFormat::Jpeg, true);
+        assert!(
+            small.len() < plain.len(),
+            "{} >= {}",
+            small.len(),
+            plain.len()
+        );
+        let decoded = image::load_from_memory(&small).unwrap().to_rgb8();
+        for (x, y) in [(0, 0), (100, 50), (127, 95)] {
+            let [r, g, b, _] = img.get_pixel(x, y).0;
+            let got = decoded.get_pixel(x, y).0;
+            let close = got.iter().zip([r, g, b]).all(|(a, b)| a.abs_diff(b) <= 8);
+            assert!(close, "({x}, {y}): {got:?}, want {:?}", [r, g, b]);
+        }
+    }
+
     #[test]
     fn edits_and_histogram_preserve_pixels() {
         let img = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([(x + y * 3) as u8, 0, 0, 255]));
