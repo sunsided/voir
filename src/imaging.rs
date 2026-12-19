@@ -53,6 +53,8 @@ impl Pixels {
 pub struct Loaded {
     pub pixels: Arc<Pixels>,
     pub metadata: Metadata,
+    /// The palette indices behind [`Self::pixels`], for formats that store them.
+    pub indexed: Option<Arc<crate::retro::Indexed>>,
 }
 
 fn from_decoder(
@@ -95,6 +97,7 @@ fn from_decoder(
     Ok(Loaded {
         pixels: Arc::new(Pixels::new(image.into_rgba8())),
         metadata,
+        indexed: None,
     })
 }
 
@@ -219,6 +222,7 @@ pub fn load_psd(path: &Path, preview: Preview<'_>) -> Result<Loaded, String> {
     Ok(Loaded {
         pixels: Arc::new(Pixels::new(image)),
         metadata,
+        indexed: None,
     })
 }
 
@@ -302,6 +306,7 @@ pub fn load_raw(path: &Path, preview: Preview<'_>) -> Result<Loaded, String> {
     Ok(Loaded {
         pixels: Arc::new(Pixels::new(image.into_rgba8())),
         metadata,
+        indexed: None,
     })
 }
 
@@ -375,6 +380,7 @@ pub fn load_avif(path: &Path, _: Preview<'_>) -> Result<Loaded, String> {
     Ok(Loaded {
         pixels: Arc::new(Pixels::new(image)),
         metadata,
+        indexed: None,
     })
 }
 

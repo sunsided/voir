@@ -46,6 +46,12 @@ macro_rules! standard {
         Codec { name: $name, extensions: &[$($ext),+], decode: Some(imaging::load_standard), encode: None, quality: false, optimize: false }
     };
 }
+/// A decode-only codec for an indexed format from [`crate::retro`].
+macro_rules! retro {
+    ($name:literal, [$($ext:literal),+], $decode:path) => {
+        Codec { name: $name, extensions: &[$($ext),+], decode: Some($decode), encode: None, quality: false, optimize: false }
+    };
+}
 pub const BUILTINS: &[Codec] = &[
     standard!("PNG", ["png"], Png, false, true),
     standard!("JPEG", ["jpg", "jpeg", "jpe"], Jpeg, true, false),
@@ -95,6 +101,14 @@ pub const BUILTINS: &[Codec] = &[
     standard!("GIF", ["gif"], Gif, false, false),
     standard!("QOI", ["qoi"], Qoi, false, false),
     standard!("TGA", ["tga"], Tga, false, false),
+    retro!("PCX", ["pcx"], crate::retro::pcx::load),
+    retro!(
+        "IFF picture",
+        ["lbm", "ilbm", "iff"],
+        crate::retro::iff::load
+    ),
+    retro!("Das Stundenglas", ["bld"], crate::retro::stundenglas::load),
+    retro!("Koala Painter", ["koa", "kla"], crate::retro::koala::load),
     standard!("Radiance HDR", ["hdr"]),
     standard!("OpenEXR", ["exr"]),
     standard!("ICO", ["ico"]),

@@ -46,11 +46,17 @@ impl Voir {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         let tool_panel = matches!(self.tool, Tool::Crop | Tool::Picker);
         let curves = self.curves.is_some();
-        if !self.histogram && !self.metadata && !tool_panel && !curves {
+        let palette = self.retro.as_ref().is_some_and(|page| page.open)
+            && !curves
+            && !self.metadata
+            && !self.histogram
+            && !tool_panel;
+        if !self.histogram && !self.metadata && !tool_panel && !curves && !palette {
             return;
         }
         let editable = self.editable();
         let mut applied = None;
+        let mut rendered = None;
         let max_width = (ui.available_width() * 0.58).clamp(300., 640.);
         egui::Panel::right("image-inspector")
             .default_size(378.)
@@ -69,6 +75,8 @@ impl Voir {
                 ui.horizontal(|ui| {
                     let title = if curves {
                         "Curves"
+                    } else if palette {
+                        "Palette"
                     } else if self.metadata {
                         "Image details"
                     } else if self.histogram {
@@ -90,6 +98,11 @@ impl Voir {
                                 self.curves = None;
                                 return;
                             }
+                            if let Some(page) = self.retro.as_mut().filter(|_| palette) {
+                                page.open = false;
+                                self.palette_closed = true;
+                                return;
+                            }
                             self.histogram = false;
                             self.metadata = false;
                             if tool_panel {
@@ -106,7 +119,7 @@ impl Voir {
                     });
                     return;
                 }
-                if self.metadata && !curves {
+                if self.metadata && !curves && !palette {
                     self.details.tabs(ui, self.doc.as_ref().unwrap());
                 }
                 egui::ScrollArea::vertical()
@@ -120,6 +133,12 @@ impl Voir {
                             applied = page.ui(ui, doc, self.id, editable);
                             return;
                         }
+                        if let (Some(page), Some(doc)) =
+                            (self.retro.as_mut().filter(|_| palette), &self.doc)
+                        {
+                            rendered = page.ui(ui, doc, editable);
+                            return;
+                        }
                         let doc = self.doc.as_ref().unwrap();
                         if self.histogram {
                             histogram(ui, doc);
@@ -131,6 +150,13 @@ impl Voir {
             });
         if let Some(mapping) = applied {
             self.edit(Edit::Curves(mapping));
+        }
+        if let Some(pixels) = rendered {
+            if let (Some(page), Some(doc)) = (&mut self.retro, &mut self.doc) {
+                doc.render(pixels);
+                page.recorded(doc.revision);
+            }
+            self.refresh_texture(ui.ctx());
         }
     }
     fn tool_controls(&mut self, ui: &mut Ui) {
