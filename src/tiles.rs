@@ -19,6 +19,85 @@ pub struct Key {
     pub x: u32,
     pub y: u32,
 }
+/// Which part of the image the view shows. Display only: the pixels themselves never change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Channel {
+    /// All channels, the normal view.
+    #[default]
+    Composite,
+    /// Only the red channel.
+    Red,
+    /// Only the green channel.
+    Green,
+    /// Only the blue channel.
+    Blue,
+    /// Only the alpha channel; opaque images show white.
+    Alpha,
+    /// Rec. 709 luma of the gamma-encoded RGB values.
+    Luminance,
+}
+
+impl Channel {
+    /// The name shown in the status bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Composite => "Composite",
+            Self::Red => "Red channel",
+            Self::Green => "Green channel",
+            Self::Blue => "Blue channel",
+            Self::Alpha => "Alpha channel",
+            Self::Luminance => "Luminance",
+        }
+    }
+}
+
+/// How tiles are colored: the composite image, or one channel as gray or in its own color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    /// The channel to show.
+    pub channel: Channel,
+    /// Show red, green and blue in their own color instead of gray. Alpha and luminance stay gray.
+    pub tint: bool,
+}
+
+impl Display {
+    /// Colors one unmultiplied RGBA pixel for display.
+    ///
+    /// Single channels are shown opaque, so the values hidden under transparent pixels show too.
+    pub fn color(self, [r, g, b, a]: [u8; 4]) -> egui::Color32 {
+        let value = match self.channel {
+            Channel::Composite => return egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+            Channel::Red => r,
+            Channel::Green => g,
+            Channel::Blue => b,
+            Channel::Alpha => a,
+            Channel::Luminance => luma(r, g, b),
+        };
+        match (self.tint, self.channel) {
+            (true, Channel::Red) => egui::Color32::from_rgb(value, 0, 0),
+            (true, Channel::Green) => egui::Color32::from_rgb(0, value, 0),
+            (true, Channel::Blue) => egui::Color32::from_rgb(0, 0, value),
+            _ => egui::Color32::from_gray(value),
+        }
+    }
+}
+
+/// Rec. 709 luma of gamma-encoded RGB, rounded.
+fn luma(r: u8, g: u8, b: u8) -> u8 {
+    let weighted = 2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b);
+    u8::try_from((weighted + 5000) / 10_000).expect("weights sum to 10000, so luma fits in u8")
+}
+
+/// The image a renderer draws, and how.
+pub struct Source {
+    /// The pixels to draw.
+    pub pixels: Arc<Pixels>,
+    /// Document id and revision; tiles of any other pair are stale.
+    pub document: (u64, u64),
+    /// How to color the pixels.
+    pub display: Display,
+}
+
 pub struct Tile {
     pub key: Key,
     pub color: ColorImage,
@@ -66,10 +145,10 @@ pub fn visible_keys(
 }
 
 pub fn build(pixels: &Pixels, key: Key) -> Tile {
-    build_region(pixels, key, SIDE)
+    build_region(pixels, key, SIDE, Display::default())
 }
 
-fn build_region(pixels: &Pixels, key: Key, side: u32) -> Tile {
+fn build_region(pixels: &Pixels, key: Key, side: u32, display: Display) -> Tile {
     let img = &pixels.image;
     let scale = 1u32 << key.level;
     let (mw, mh) = (img.width().div_ceil(scale), img.height().div_ceil(scale));
@@ -94,10 +173,11 @@ fn build_region(pixels: &Pixels, key: Key, side: u32) -> Tile {
             for (col, dst) in out.iter_mut().enumerate() {
                 let x = (gx + col as u32) * scale;
                 *dst = if scale == 1 {
-                    let [r, g, b, a] = img.get_pixel(x, y).0;
-                    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-                } else {
+                    display.color(img.get_pixel(x, y).0)
+                } else if display.channel == Channel::Composite {
                     sample_block(img, x, y, scale)
+                } else {
+                    display.color(mean_block(img, x, y, scale))
                 };
             }
         });
@@ -151,6 +231,28 @@ fn sample_block(img: &image::RgbaImage, x: u32, y: u32, scale: u32) -> egui::Col
     )
 }
 
+/// Unweighted mean of each channel over a `scale`-sized block, for single-channel views.
+///
+/// Unlike [`sample_block`], alpha does not weight the color channels, so values hidden under
+/// transparent pixels look the same zoomed out as at 100 %.
+fn mean_block(img: &image::RgbaImage, x: u32, y: u32, scale: u32) -> [u8; 4] {
+    let right = (x + scale).min(img.width());
+    let bottom = (y + scale).min(img.height());
+    let mut sums = [0u64; 4];
+    for row in y..bottom {
+        let start = ((row * img.width() + x) * 4) as usize;
+        let end = start + (right - x) as usize * 4;
+        for pixel in img.as_raw()[start..end].as_chunks::<4>().0 {
+            for (sum, &value) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(value);
+            }
+        }
+    }
+
+    let count = u64::from((right - x) * (bottom - y));
+    sums.map(|sum| u8::try_from((sum + count / 2) / count).expect("a mean of u8 values fits in u8"))
+}
+
 // Start with a single whole-image overview. Each finer level covers only
 // the visible area. Reserve space for the final level even on huge displays.
 fn pyramid(size: [u32; 2], image: Rect, clip: Rect, density: f32) -> Vec<Key> {
@@ -199,6 +301,8 @@ fn complete_level(keys: &[Key], cached: impl Fn(&Key) -> bool) -> Option<&[Key]>
 struct Token {
     document: (u64, u64),
     side: u32,
+    /// Tiles built for another display mode are stale, like tiles of another revision.
+    display: Display,
 }
 
 struct Batch {
@@ -237,7 +341,8 @@ impl Renderer {
                         if g.load(Ordering::Relaxed) != batch.generation {
                             break;
                         }
-                        let tile = build_region(&batch.pixels, key, batch.token.side);
+                        let tile =
+                            build_region(&batch.pixels, key, batch.token.side, batch.token.display);
                         if sender.send((batch.token, tile)).is_err() {
                             return;
                         }
@@ -276,9 +381,13 @@ impl Renderer {
         painter: &egui::Painter,
         rect: Rect,
         clip: Rect,
-        pixels: Arc<Pixels>,
-        token: (u64, u64),
+        source: Source,
     ) {
+        let Source {
+            pixels,
+            document,
+            display,
+        } = source;
         let needed = pyramid(
             [pixels.image.width(), pixels.image.height()],
             rect,
@@ -290,8 +399,9 @@ impl Renderer {
             ctx,
             pixels,
             Token {
-                document: token,
+                document,
                 side: SIDE,
+                display,
             },
             &needed,
         );
@@ -315,12 +425,12 @@ impl Renderer {
 
     /// Spherical projection samples both lenses at once. Keep a small preview and
     /// the finest whole texture that fits the device and the existing cache.
-    pub fn panorama(
-        &mut self,
-        ctx: &egui::Context,
-        pixels: Arc<Pixels>,
-        document: (u64, u64),
-    ) -> Option<egui::TextureId> {
+    pub fn panorama(&mut self, ctx: &egui::Context, source: Source) -> Option<egui::TextureId> {
+        let Source {
+            pixels,
+            document,
+            display,
+        } = source;
         let (w, h) = pixels.image.dimensions();
         let side = w.max(h);
         let limit = ctx.input(|i| i.max_texture_side as u32).max(1);
@@ -339,7 +449,16 @@ impl Renderer {
             },
             Key { level, x: 0, y: 0 },
         ];
-        self.prepare(ctx, pixels, Token { document, side }, &needed);
+        self.prepare(
+            ctx,
+            pixels,
+            Token {
+                document,
+                side,
+                display,
+            },
+            &needed,
+        );
         needed
             .iter()
             .rev()
@@ -421,6 +540,53 @@ impl Drop for Renderer {
 mod tests {
     use super::*;
     use eframe::egui::Vec2;
+    #[test]
+    fn single_channels_are_opaque_gray_or_tinted() {
+        let pixel = [200, 100, 50, 0];
+        let gray = |channel| {
+            Display {
+                channel,
+                tint: false,
+            }
+            .color(pixel)
+        };
+        assert_eq!(gray(Channel::Red), egui::Color32::from_gray(200));
+        assert_eq!(gray(Channel::Blue), egui::Color32::from_gray(50));
+        assert_eq!(gray(Channel::Alpha), egui::Color32::from_gray(0));
+        assert_eq!(gray(Channel::Luminance), egui::Color32::from_gray(118));
+        let tinted = |channel| {
+            Display {
+                channel,
+                tint: true,
+            }
+            .color(pixel)
+        };
+        assert_eq!(tinted(Channel::Green), egui::Color32::from_rgb(0, 100, 0));
+        assert_eq!(tinted(Channel::Luminance), egui::Color32::from_gray(118));
+        assert_eq!(
+            gray(Channel::Composite),
+            egui::Color32::from_rgba_unmultiplied(200, 100, 50, 0)
+        );
+    }
+    #[test]
+    fn channel_tiles_cover_downsampled_levels() {
+        // Fully transparent, so an alpha-weighted average would turn the color black.
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 0]));
+        let pixels = Pixels::new(image);
+        let display = Display {
+            channel: Channel::Green,
+            tint: false,
+        };
+        for level in [0, 1] {
+            let tile = build_region(&pixels, Key { level, x: 0, y: 0 }, 8, display);
+            assert!(
+                tile.color
+                    .pixels
+                    .iter()
+                    .all(|&p| p == egui::Color32::from_gray(20))
+            );
+        }
+    }
     #[test]
     fn jpeg_fit_is_presented_one_complete_level_at_a_time() {
         let image = Rect::from_min_size(Pos2::ZERO, Vec2::new(4096., 1864.) * (1136. / 4096.));

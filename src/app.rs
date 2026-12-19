@@ -47,6 +47,11 @@ struct ViewOptions {
     minimap: bool,
     checkerboard: bool,
     transparent: bool,
+    /// Show a single red, green or blue channel in its own color instead of gray.
+    tint_channel: bool,
+    /// The channel on screen; every session starts with the composite image.
+    #[serde(skip)]
+    channel: voir::tiles::Channel,
 }
 
 impl Default for ViewOptions {
@@ -55,17 +60,34 @@ impl Default for ViewOptions {
             minimap: true,
             checkerboard: true,
             transparent: false,
+            tint_channel: false,
+            channel: voir::tiles::Channel::Composite,
         }
     }
 }
 
 impl ViewOptions {
+    /// What the tile renderer should draw for `doc`, opened under `id`, in the current view mode.
+    fn source(&self, doc: &Document, id: u64) -> voir::tiles::Source {
+        voir::tiles::Source {
+            pixels: doc.pixels.clone(),
+            document: (id, doc.revision),
+            display: voir::tiles::Display {
+                channel: self.channel,
+                tint: self.tint_channel,
+            },
+        }
+    }
     fn menu_label(&self, action: Action) -> String {
         let checked = match action {
             Action::Minimap => self.minimap,
             Action::Checkerboard => self.checkerboard,
             Action::Transparent => self.transparent,
-            _ => return action.label().into(),
+            Action::ChannelTint => self.tint_channel,
+            _ => match action.channel() {
+                Some(channel) => self.channel == channel,
+                None => return action.label().into(),
+            },
         };
         format!("{}  {}", if checked { "✓" } else { "  " }, action.label())
     }
@@ -599,6 +621,8 @@ impl Voir {
             Action::Minimap => self.view.minimap = !self.view.minimap,
             Action::Checkerboard => self.view.checkerboard = !self.view.checkerboard,
             Action::Transparent => self.view.transparent = !self.view.transparent,
+            Action::ChannelTint => self.view.tint_channel = !self.view.tint_channel,
+            _ if let Some(channel) = action.channel() => self.view.channel = channel,
             Action::Resize if self.editable() => {
                 let size = self.doc.as_ref().unwrap().pixels.image.dimensions();
                 self.resize_width = size.0 as f32;
@@ -909,6 +933,14 @@ impl Voir {
                         if doc.dirty() {
                             ui.label(RichText::new("● edited").color(ACCENT));
                         }
+
+                        if self.view.channel != voir::tiles::Channel::Composite {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("Viewing {}", self.view.channel.label()))
+                                    .color(ACCENT),
+                            );
+                        }
                     } else {
                         ui.label(
                             RichText::new("A little less interface. A lot more image.")
@@ -1023,9 +1055,9 @@ impl Voir {
                 });
                 let doc = self.doc.as_ref().unwrap();
                 if let (Some(camera), Some(lenses)) = (&mut self.camera, doc.metadata.lenses) {
-                    if let Some(texture) =
-                        self.tiles
-                            .panorama(ui.ctx(), doc.pixels.clone(), (self.id, doc.revision))
+                    if let Some(texture) = self
+                        .tiles
+                        .panorama(ui.ctx(), self.view.source(doc, self.id))
                     {
                         self.preview = None;
                         camera.show(ui, &response, texture, lenses);
@@ -1126,8 +1158,7 @@ impl Voir {
                     &painter,
                     image_rect,
                     area,
-                    doc.pixels.clone(),
-                    (self.id, doc.revision),
+                    self.view.source(doc, self.id),
                 );
                 if self.tiles.overview().is_some() {
                     self.preview = None;
