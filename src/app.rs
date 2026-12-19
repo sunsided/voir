@@ -2137,9 +2137,14 @@ mod tests {
 
 /// Lays out menu items in a vertical scroll area no taller than the window, so a menu taller
 /// than the window can still reach its last item. egui then moves the popup to fit on screen.
+///
+/// The popup's ui starts at egui's default area height (400 points) and then keeps the size of
+/// its last frame, so a scroll area in it would never grow past that; raising the ui's limit
+/// first lets a long menu use the whole window.
 fn scroll_menu(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let room = ui.ctx().content_rect().height() - 48.0;
+    let room = (ui.ctx().content_rect().height() - 48.0).max(80.0);
+    ui.set_max_height(room);
     egui::ScrollArea::vertical()
-        .max_height(room.max(80.0))
+        .max_height(room)
         .show(ui, add_contents);
 }
