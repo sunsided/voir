@@ -1,0 +1,50 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list --sort=none
+    silent: true
+
+  run:wine:
+    desc: >-
+      Download the Windows build from the latest successful release workflow run of this branch
+      (or RUN_ID=<id>) and run it under Wine. Pass an image after --, e.g. task run:wine -- photo.jpg
+    vars:
+      TARGET: '{{ .TARGET | default "x86_64-pc-windows-msvc" }}'
+      BRANCH:
+        sh: git branch --show-current
+      LATEST:
+        sh: >-
+          gh run list --workflow release.yml --branch "$(git branch --show-current)"
+          --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'
+      RUN: '{{ .RUN_ID | default .LATEST }}'
+      DIR: target/wine/{{.RUN}}-{{.TARGET}}
+    preconditions:
+      - sh: command -v gh
+        msg: "gh not found: install the GitHub CLI from https://cli.github.com/ and run gh auth login"
+      - sh: command -v wine
+        msg: "wine not found: sudo apt install wine wine64"
+      - sh: command -v unzip
+        msg: "unzip not found: sudo apt install unzip"
+      - sh: test -n "{{.RUN}}"
+        msg: "No successful release workflow run on branch {{.BRANCH}}; pass RUN_ID=<run id> from gh run list --workflow release.yml"
+    env:
+      # A separate 64-bit prefix, so the test neither touches nor depends on ~/.wine.
+      WINEPREFIX: '{{.ROOT_DIR}}/target/wine/prefix'
+      WINEARCH: win64
+      WINEDEBUG: '{{ .WINEDEBUG | default "-all" }}'
+    cmds:
+      - |
+        if [ ! -d "{{.DIR}}" ]; then
+          gh run download {{.RUN}} -n {{.TARGET}} -D "{{.DIR}}"
+          unzip -q -o "{{.DIR}}"/*.zip -d "{{.DIR}}"
+        fi
+      - |
+        exe=$(ls "{{.DIR}}"/*/voir.exe)
+        args=()
+        for a in {{.CLI_ARGS}}; do
+          case "$a" in -*) args+=("$a") ;; *) args+=("$(winepath -w "$(realpath "$a")")") ;; esac
+        done
+        echo "Running $exe (run {{.RUN}}, prefix $WINEPREFIX)"
+        wine "$exe" "${args[@]}"
