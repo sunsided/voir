@@ -525,15 +525,18 @@ fn optimized_jpeg(
         .map_err(|e| e.to_string())
 }
 
-/// How long [`optimized_png`] tries for a smaller PNG. A 24 MP photo needs about 9 s on 4 cores.
+/// After how long [`optimized_png`] starts no new trial for a smaller PNG. A 24 MP image needs
+/// about 9 s on 4 cores in total.
 const PNG_OPTIMIZE_TIME: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Encodes `img` as the smallest PNG oxipng finds at its default level: it reduces the image to
 /// grayscale, a palette or no alpha channel where that loses nothing, tries the row filters and
 /// compresses with libdeflate.
 ///
-/// Trials stop after [`PNG_OPTIMIZE_TIME`]; the best PNG found by then is kept, so very large
-/// images still save in reasonable time.
+/// No new trials start after [`PNG_OPTIMIZE_TIME`], and the best PNG found by then is kept. A
+/// trial already running finishes first, so the limit is a soft one: on the largest images a
+/// save can take noticeably longer. oxipng also works on its own copy of the pixels plus
+/// candidate buffers, so it needs a few times the image's size in memory while it runs.
 fn optimized_png(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
     let raw = oxipng::RawImage::new(
         img.width(),
