@@ -158,10 +158,14 @@ impl About {
             .show_rows(ui, row_height, shown.len(), |ui, rows| {
                 // Only the visible rows are laid out; fixed columns keep them aligned while scrolling.
                 for krate in &shown[rows] {
-                    ui.horizontal(|ui| {
-                        cell(ui, NAME_WIDTH, RichText::new(krate.name));
-                        cell(ui, VERSION_WIDTH, RichText::new(krate.version).small());
-                        ui.label(RichText::new(krate.license).small());
+                    // Ids follow the crate, not its position among the visible rows, so a row
+                    // scrolled into a slot does not take over the previous row's widget ids.
+                    ui.push_id((krate.name, krate.version), |ui| {
+                        ui.horizontal(|ui| {
+                            cell(ui, NAME_WIDTH, RichText::new(krate.name));
+                            cell(ui, VERSION_WIDTH, RichText::new(krate.version).small());
+                            ui.label(RichText::new(krate.license).small());
+                        });
                     });
                 }
             });
