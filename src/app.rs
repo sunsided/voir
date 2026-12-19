@@ -1,4 +1,5 @@
 mod curves;
+mod histogram;
 mod inspector;
 mod navigation;
 mod panorama;
@@ -134,6 +135,8 @@ pub struct Voir {
     picker: picker::Picker,
     camera: Option<panorama::Camera>,
     histogram: bool,
+    /// Single-channel counts behind the histogram overlay.
+    histogram_cache: histogram::Cache,
     metadata: bool,
     details: inspector::Details,
     /// The first image opened in a window sizes the window to it, once its canvas has been laid out.
@@ -251,6 +254,7 @@ impl Voir {
             picker: picker::Picker::new(cc.storage),
             camera: None,
             histogram: false,
+            histogram_cache: histogram::Cache::default(),
             metadata: false,
             details: Default::default(),
             fit_window: false,
@@ -614,12 +618,11 @@ impl Voir {
             Action::Adjust => self.adjustments = true,
             Action::Palette => {
                 if let Some(page) = &mut self.retro {
-                    let shown = page.open && !self.metadata && !self.histogram;
+                    let shown = page.open && !self.metadata;
                     page.open = !shown;
                     self.palette_closed = shown;
                     if page.open {
                         self.metadata = false;
-                        self.histogram = false;
                     }
                 }
             }
@@ -1310,6 +1313,16 @@ impl Voir {
                     self.pan = pan;
                     self.fit = false;
                     ui.ctx().request_repaint();
+                }
+                if self.histogram {
+                    histogram::overlay(
+                        ui,
+                        area,
+                        &mut self.histogram_cache,
+                        self.id,
+                        doc,
+                        self.view.channel,
+                    );
                 }
                 if self.picker.canvas(
                     ui,
