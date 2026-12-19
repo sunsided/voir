@@ -1,5 +1,5 @@
 //! macOS's global menu is independent of the image canvas. All commands use the same action dispatcher.
-use crate::shortcuts::{Action, Binding, MENUS};
+use crate::shortcuts::{Action, Binding, Entry, MENUS};
 use eframe::egui;
 use muda::{
     Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu, accelerator::Accelerator,
@@ -75,36 +75,54 @@ impl NativeMenu {
         ])
         .expect("build application menu");
         menu.append(&app).expect("add application menu");
-        for (label, _, actions) in MENUS {
+        for (label, _, entries) in MENUS {
             let submenu = Submenu::new(*label, true);
-            for action in *actions {
-                let accelerator = bindings.iter().find(|b| b.action == *action).and_then(|b| {
-                    if !b.command && !b.alt {
-                        return None;
+            for entry in *entries {
+                match entry {
+                    Entry::Item(action) => {
+                        let item = self.item(*action, bindings);
+                        submenu.append(&item).expect("add menu item");
                     }
-                    let key = if b.key.len() == 1 && b.key.as_bytes()[0].is_ascii_alphabetic() {
-                        format!("Key{}", b.key)
-                    } else {
-                        b.key.clone()
-                    };
-                    format!(
-                        "{}{}{}{}",
-                        if b.command { "Cmd+" } else { "" },
-                        if b.alt { "Alt+" } else { "" },
-                        if b.shift { "Shift+" } else { "" },
-                        key
-                    )
-                    .parse::<Accelerator>()
-                    .ok()
-                });
-                let item = MenuItem::new(action.label(), true, accelerator);
-                self.commands.push((item.id().clone(), *action));
-                submenu.append(&item).expect("add menu item");
+                    Entry::Submenu(title, actions) => {
+                        let nested = Submenu::new(*title, true);
+                        for action in *actions {
+                            let item = self.item(*action, bindings);
+                            nested.append(&item).expect("add menu item");
+                        }
+                        submenu.append(&nested).expect("add submenu");
+                    }
+                }
             }
             menu.append(&submenu).expect("add menu");
         }
         menu.init_for_nsapp();
         self.menu = menu;
+    }
+    /// A menu item that runs `action`, with its shortcut as accelerator where macOS can show it.
+    fn item(&mut self, action: Action, bindings: &[Binding]) -> MenuItem {
+        let accelerator = bindings.iter().find(|b| b.action == action).and_then(|b| {
+            if !b.command && !b.alt {
+                return None;
+            }
+            let key = if b.key.len() == 1 && b.key.as_bytes()[0].is_ascii_alphabetic() {
+                format!("Key{}", b.key)
+            } else {
+                b.key.clone()
+            };
+            format!(
+                "{}{}{}{}",
+                if b.command { "Cmd+" } else { "" },
+                if b.alt { "Alt+" } else { "" },
+                if b.shift { "Shift+" } else { "" },
+                key
+            )
+            .parse::<Accelerator>()
+            .ok()
+        });
+        let item = MenuItem::new(action.label(), true, accelerator);
+        self.commands.push((item.id().clone(), action));
+
+        item
     }
     pub fn actions(&self) -> impl Iterator<Item = Action> + '_ {
         self.receiver.try_iter().filter_map(|id| {

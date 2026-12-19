@@ -1,5 +1,9 @@
 //! A display pyramid with bounded tile storage. Only complete levels are presented.
-use crate::{imaging::Pixels, worker::Latest};
+use crate::{
+    curves::{self, Space},
+    imaging::Pixels,
+    worker::Latest,
+};
 use eframe::egui::{self, ColorImage, Pos2, Rect};
 use rayon::prelude::*;
 use std::{
@@ -35,6 +39,26 @@ pub enum Channel {
     Alpha,
     /// Rec. 709 luma of the gamma-encoded RGB values.
     Luminance,
+    /// Oklab perceptual lightness `L`.
+    OklabLightness,
+    /// Oklab `a`, from green (dark) to red (light); neutral colors are mid gray.
+    OklabA,
+    /// Oklab `b`, from blue (dark) to yellow (light); neutral colors are mid gray.
+    OklabB,
+    /// Oklab chroma, the distance from gray (OkLCh `C`).
+    OklabChroma,
+    /// Oklab hue angle (OkLCh `h`); gray pixels show hue 0.
+    OklabHue,
+    /// HSL hue, which HSV shares; gray pixels show hue 0.
+    Hue,
+    /// HSL saturation.
+    HslSaturation,
+    /// HSL lightness: the mean of the largest and smallest RGB component.
+    HslLightness,
+    /// HSV saturation.
+    HsvSaturation,
+    /// HSV value: the largest RGB component.
+    HsvValue,
 }
 
 impl Channel {
@@ -47,6 +71,16 @@ impl Channel {
             Self::Blue => "Blue channel",
             Self::Alpha => "Alpha channel",
             Self::Luminance => "Luminance",
+            Self::OklabLightness => "Oklab lightness",
+            Self::OklabA => "Oklab a (green–red)",
+            Self::OklabB => "Oklab b (blue–yellow)",
+            Self::OklabChroma => "Oklab chroma",
+            Self::OklabHue => "Oklab hue",
+            Self::Hue => "HSL/HSV hue",
+            Self::HslSaturation => "HSL saturation",
+            Self::HslLightness => "HSL lightness",
+            Self::HsvSaturation => "HSV saturation",
+            Self::HsvValue => "HSV value",
         }
     }
 
@@ -59,6 +93,16 @@ impl Channel {
             Self::Blue => b,
             Self::Alpha => a,
             Self::Luminance => luma(r, g, b),
+            Self::OklabLightness => curves::to_u8(Space::Oklab.units([r, g, b])[0]),
+            Self::OklabA => curves::to_u8(Space::Oklab.units([r, g, b])[1]),
+            Self::OklabB => curves::to_u8(Space::Oklab.units([r, g, b])[2]),
+            Self::OklabChroma => curves::to_u8(curves::oklch_units([r, g, b])[0]),
+            Self::OklabHue => curves::to_u8(curves::oklch_units([r, g, b])[1]),
+            Self::Hue => curves::to_u8(Space::Hsl.units([r, g, b])[0]),
+            Self::HslSaturation => curves::to_u8(Space::Hsl.units([r, g, b])[1]),
+            Self::HslLightness => curves::to_u8(Space::Hsl.units([r, g, b])[2]),
+            Self::HsvSaturation => curves::to_u8(Space::Hsv.units([r, g, b])[1]),
+            Self::HsvValue => curves::to_u8(Space::Hsv.units([r, g, b])[2]),
         })
     }
 
@@ -91,7 +135,8 @@ const HISTOGRAM_SAMPLES: usize = 1 << 20;
 pub struct Display {
     /// The channel to show.
     pub channel: Channel,
-    /// Show red, green and blue in their own color instead of gray. Alpha and luminance stay gray.
+    /// Show red, green and blue in their own color, and hues as colors, instead of gray. The
+    /// other channels stay gray.
     pub tint: bool,
 }
 
@@ -107,8 +152,28 @@ impl Display {
             (true, Channel::Red) => egui::Color32::from_rgb(value, 0, 0),
             (true, Channel::Green) => egui::Color32::from_rgb(0, value, 0),
             (true, Channel::Blue) => egui::Color32::from_rgb(0, 0, value),
+            (true, Channel::Hue | Channel::OklabHue) if is_gray([r, g, b], self.channel) => {
+                egui::Color32::from_rgb(r, g, b)
+            }
+            (true, Channel::Hue) => {
+                let [r, g, b] = Space::Hsv.rgb([f32::from(value) / 255.0, 1.0, 1.0]);
+                egui::Color32::from_rgb(r, g, b)
+            }
+            (true, Channel::OklabHue) => {
+                let [r, g, b] = curves::oklch_swatch(f32::from(value) / 255.0);
+                egui::Color32::from_rgb(r, g, b)
+            }
             _ => egui::Color32::from_gray(value),
         }
+    }
+}
+
+/// Whether `rgb` has no hue in the space of the hue `channel`, so a tinted hue view shows the
+/// pixel as it is instead of the color of hue 0.
+fn is_gray(rgb: [u8; 3], channel: Channel) -> bool {
+    match channel {
+        Channel::OklabHue => curves::oklch_units(rgb)[0] == 0.0,
+        _ => rgb[0] == rgb[1] && rgb[1] == rgb[2],
     }
 }
 
@@ -598,6 +663,34 @@ mod tests {
             egui::Color32::from_rgba_unmultiplied(200, 100, 50, 0)
         );
     }
+    #[test]
+    fn color_space_channels_read_their_space() {
+        let red = [255, 0, 0, 255];
+        let gray = [128, 128, 128, 255];
+        let value = |channel: Channel, pixel| channel.value(pixel).unwrap();
+        assert_eq!(value(Channel::Hue, red), 0);
+        assert_eq!(value(Channel::HslSaturation, red), 255);
+        assert_eq!(value(Channel::HslLightness, red), 128);
+        assert_eq!(value(Channel::HsvValue, red), 255);
+        assert!(
+            value(Channel::OklabA, red) > 160,
+            "red lies on the red side of a"
+        );
+        assert!(
+            value(Channel::OklabA, gray).abs_diff(128) <= 1,
+            "gray is neutral"
+        );
+        assert_eq!(value(Channel::OklabChroma, gray), 0);
+        assert_eq!(value(Channel::HsvSaturation, gray), 0);
+
+        let tinted = Display {
+            channel: Channel::Hue,
+            tint: true,
+        };
+        assert_eq!(tinted.color(red), egui::Color32::from_rgb(255, 0, 0));
+        assert_eq!(tinted.color(gray), egui::Color32::from_gray(128));
+    }
+
     #[test]
     fn channel_histograms_count_the_viewed_values() {
         let image = image::RgbaImage::from_fn(4, 1, |x, _| {

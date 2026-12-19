@@ -53,13 +53,13 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
 | Ctrl+H | Histogram over the image, of the channel in view (RGB when all are shown) |
 | Ctrl+P | Palette page for indexed images (PCX, IFF, Stundenglas, Koala): palette, original pixel aspect, index view and palette cycling |
-| Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB or Oklab, over the image's histogram. Applying is one undo step. |
+| Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB, Oklab, HSL or HSV, over the image's histogram. Applying is one undo step. |
 | Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
 | M | Toggle the zoom minimap |
 | P | Switch between the spherical and flat views of an Insta360 photo |
 | B | Toggle the checkerboard behind transparent pixels |
-| Ctrl+0 … Ctrl+5 | View all channels, or only red, green, blue, alpha or luminance. Display only; edits and saving use the full image. |
-| Ctrl+Shift+T | Show a single red, green or blue channel in its own color instead of gray |
+| Ctrl+0 … Ctrl+5 | View all channels, or only red, green, blue, alpha or luminance. The **Channel** menu also shows Oklab lightness, a, b, chroma and hue, HSL hue, saturation and lightness, and HSV saturation and value. Display only; edits and saving use the full image. |
+| Ctrl+Shift+T | Show a single red, green or blue channel in its own color, and hue channels as colors, instead of gray |
 | T | Toggle window transparency on supported compositors |
 | Tab / Alt | Toggle the menu and status bar. Alt opens the same controls on Windows and Linux |
 | Alt+F / E / V / T / P | Open File, Edit, View, Tools or Preferences on Windows and Linux |

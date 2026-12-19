@@ -48,6 +48,26 @@ pub enum Action {
     ChannelAlpha,
     /// Show only the luminance.
     ChannelLuminance,
+    /// Show only the Oklab lightness.
+    ChannelOklabLightness,
+    /// Show only the Oklab a (green–red).
+    ChannelOklabA,
+    /// Show only the Oklab b (blue–yellow).
+    ChannelOklabB,
+    /// Show only the Oklab chroma.
+    ChannelOklabChroma,
+    /// Show only the Oklab hue.
+    ChannelOklabHue,
+    /// Show only the HSL/HSV hue.
+    ChannelHue,
+    /// Show only the HSL saturation.
+    ChannelHslSaturation,
+    /// Show only the HSL lightness.
+    ChannelHslLightness,
+    /// Show only the HSV saturation.
+    ChannelHsvSaturation,
+    /// Show only the HSV value.
+    ChannelHsvValue,
     /// Toggle showing a single color channel in its own color instead of gray.
     ChannelTint,
     Undo,
@@ -93,6 +113,16 @@ impl Action {
             Self::ChannelBlue => "Blue channel",
             Self::ChannelAlpha => "Alpha channel",
             Self::ChannelLuminance => "Luminance",
+            Self::ChannelOklabLightness => "Oklab lightness",
+            Self::ChannelOklabA => "Oklab a (green–red)",
+            Self::ChannelOklabB => "Oklab b (blue–yellow)",
+            Self::ChannelOklabChroma => "Oklab chroma",
+            Self::ChannelOklabHue => "Oklab hue",
+            Self::ChannelHue => "HSL/HSV hue",
+            Self::ChannelHslSaturation => "HSL saturation",
+            Self::ChannelHslLightness => "HSL lightness",
+            Self::ChannelHsvSaturation => "HSV saturation",
+            Self::ChannelHsvValue => "HSV value",
             Self::ChannelTint => "Tint single channel",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -111,6 +141,16 @@ impl Action {
             Self::ChannelBlue => Some(Channel::Blue),
             Self::ChannelAlpha => Some(Channel::Alpha),
             Self::ChannelLuminance => Some(Channel::Luminance),
+            Self::ChannelOklabLightness => Some(Channel::OklabLightness),
+            Self::ChannelOklabA => Some(Channel::OklabA),
+            Self::ChannelOklabB => Some(Channel::OklabB),
+            Self::ChannelOklabChroma => Some(Channel::OklabChroma),
+            Self::ChannelOklabHue => Some(Channel::OklabHue),
+            Self::ChannelHue => Some(Channel::Hue),
+            Self::ChannelHslSaturation => Some(Channel::HslSaturation),
+            Self::ChannelHslLightness => Some(Channel::HslLightness),
+            Self::ChannelHsvSaturation => Some(Channel::HsvSaturation),
+            Self::ChannelHsvValue => Some(Channel::HsvValue),
             _ => None,
         }
     }
@@ -230,69 +270,116 @@ pub fn pressed(ctx: &egui::Context, bindings: &[Binding]) -> Option<Action> {
     })
 }
 
-pub const MENUS: &[(&str, Key, &[Action])] = &[
+/// One row of a menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// A row that runs an action.
+    Item(Action),
+    /// A row that opens a submenu of actions, under the given title.
+    Submenu(&'static str, &'static [Action]),
+}
+
+/// The menus: title, Alt mnemonic and rows, in menu-bar order.
+pub const MENUS: &[(&str, Key, &[Entry])] = &[
     (
         "File",
         Key::F,
         &[
-            Action::Open,
-            Action::Export,
-            Action::Delete,
-            Action::Previous,
-            Action::Next,
-            Action::Close,
+            Entry::Item(Action::Open),
+            Entry::Item(Action::Export),
+            Entry::Item(Action::Delete),
+            Entry::Item(Action::Previous),
+            Entry::Item(Action::Next),
+            Entry::Item(Action::Close),
         ],
     ),
     (
         "Edit",
         Key::E,
         &[
-            Action::Undo,
-            Action::Redo,
-            Action::FlipH,
-            Action::FlipV,
-            Action::Left,
-            Action::Right,
-            Action::Crop,
-            Action::Resize,
-            Action::Grayscale,
-            Action::Invert,
-            Action::Adjust,
-            Action::Curves,
+            Entry::Item(Action::Undo),
+            Entry::Item(Action::Redo),
+            Entry::Item(Action::FlipH),
+            Entry::Item(Action::FlipV),
+            Entry::Item(Action::Left),
+            Entry::Item(Action::Right),
+            Entry::Item(Action::Crop),
+            Entry::Item(Action::Resize),
+            Entry::Item(Action::Grayscale),
+            Entry::Item(Action::Invert),
+            Entry::Item(Action::Adjust),
+            Entry::Item(Action::Curves),
         ],
     ),
     (
         "View",
         Key::V,
         &[
-            Action::Fit,
-            Action::Actual,
-            Action::Minimap,
-            Action::Panorama,
-            Action::Checkerboard,
-            Action::Transparent,
-            Action::ChannelComposite,
-            Action::ChannelRed,
-            Action::ChannelGreen,
-            Action::ChannelBlue,
-            Action::ChannelAlpha,
-            Action::ChannelLuminance,
-            Action::ChannelTint,
-            Action::Palette,
-            Action::Fullscreen,
-            Action::Interface,
+            Entry::Item(Action::Fit),
+            Entry::Item(Action::Actual),
+            Entry::Item(Action::Minimap),
+            Entry::Item(Action::Panorama),
+            Entry::Item(Action::Checkerboard),
+            Entry::Item(Action::Transparent),
+            Entry::Item(Action::Palette),
+            Entry::Item(Action::Fullscreen),
+            Entry::Item(Action::Interface),
+        ],
+    ),
+    (
+        "Channel",
+        Key::C,
+        &[
+            Entry::Item(Action::ChannelComposite),
+            Entry::Submenu(
+                "RGB",
+                &[
+                    Action::ChannelRed,
+                    Action::ChannelGreen,
+                    Action::ChannelBlue,
+                    Action::ChannelAlpha,
+                    Action::ChannelLuminance,
+                ],
+            ),
+            Entry::Submenu(
+                "Oklab",
+                &[
+                    Action::ChannelOklabLightness,
+                    Action::ChannelOklabA,
+                    Action::ChannelOklabB,
+                    Action::ChannelOklabChroma,
+                    Action::ChannelOklabHue,
+                ],
+            ),
+            Entry::Submenu(
+                "HSL",
+                &[
+                    Action::ChannelHue,
+                    Action::ChannelHslSaturation,
+                    Action::ChannelHslLightness,
+                ],
+            ),
+            Entry::Submenu(
+                "HSV",
+                &[
+                    Action::ChannelHue,
+                    Action::ChannelHsvSaturation,
+                    Action::ChannelHsvValue,
+                ],
+            ),
+            Entry::Item(Action::ChannelTint),
         ],
     ),
     (
         "Tools",
         Key::T,
         &[
-            Action::Ruler,
-            Action::Picker,
-            Action::Histogram,
-            Action::Overview,
-            Action::Exif,
+            Entry::Item(Action::Ruler),
+            Entry::Item(Action::Picker),
+            Entry::Item(Action::Histogram),
+            Entry::Item(Action::Overview),
+            Entry::Item(Action::Exif),
         ],
     ),
-    ("Preferences", Key::P, &[Action::Settings]),
+    ("Preferences", Key::P, &[Entry::Item(Action::Settings)]),
 ];
