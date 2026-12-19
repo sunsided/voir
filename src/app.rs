@@ -1,3 +1,4 @@
+mod curves;
 mod inspector;
 mod navigation;
 mod panorama;
@@ -89,7 +90,7 @@ impl ViewOptions {
                 None => return action.label().into(),
             },
         };
-        format!("{}  {}", if checked { "✓" } else { "  " }, action.label())
+        format!("{}  {}", if checked { "✔" } else { "   " }, action.label())
     }
 }
 
@@ -159,6 +160,8 @@ pub struct Voir {
     native_menu: crate::native_menu::NativeMenu,
     brightness: i32,
     contrast: f32,
+    /// The open Curves dialog, if any.
+    curves: Option<curves::Dialog>,
 }
 
 impl Voir {
@@ -269,6 +272,7 @@ impl Voir {
             native_menu: crate::native_menu::NativeMenu::new(ctx.clone(), &bindings),
             brightness: 0,
             contrast: 0.0,
+            curves: None,
         };
         if let Some(path) = path {
             app.open(path);
@@ -556,7 +560,13 @@ impl Voir {
             if self.delete.take().is_some() {
                 return;
             }
-            if self.settings || self.export || self.resize || self.adjustments {
+            if self.settings
+                || self.export
+                || self.resize
+                || self.adjustments
+                || self.curves.is_some()
+            {
+                self.curves = None;
                 self.adjustments = false;
                 self.settings = false;
                 self.export = false;
@@ -590,6 +600,9 @@ impl Voir {
             Action::Grayscale => self.edit(Edit::Grayscale),
             Action::Invert => self.edit(Edit::Invert),
             Action::Adjust => self.adjustments = true,
+            Action::Curves if self.doc.is_some() => {
+                self.curves.get_or_insert_with(curves::Dialog::new);
+            }
             Action::FlipH => self.edit(Edit::FlipH),
             Action::FlipV => self.edit(Edit::FlipV),
             Action::Left => self.edit(Edit::Left),
@@ -693,9 +706,11 @@ impl Voir {
     fn menus(&mut self, ui: &mut egui::Ui) {
         for (label, _, actions) in shortcuts::MENUS {
             ui.menu_button(*label, |ui| {
-                for action in *actions {
-                    self.menu_item(ui, *action);
-                }
+                scroll_menu(ui, |ui| {
+                    for action in *actions {
+                        self.menu_item(ui, *action);
+                    }
+                });
             });
         }
     }
@@ -868,26 +883,36 @@ impl Voir {
                             .show(|ui| {
                                 ui.set_min_width(248.0);
                                 ui.spacing_mut().button_padding = egui::vec2(12., 8.);
-                                for (i, action) in shortcuts::MENUS[menu.root].2.iter().enumerate()
-                                {
-                                    let item = ui.add(
-                                        egui::Button::new(self.view.menu_label(*action))
-                                            .shortcut_text(
-                                                self.bindings
-                                                    .iter()
-                                                    .find(|b| b.action == *action)
-                                                    .map(Binding::text)
-                                                    .unwrap_or_default(),
-                                            )
-                                            .selected(*row == i),
-                                    );
-                                    if item.hovered() && moved {
-                                        *row = i;
+                                let stepped = ui.input(|i| {
+                                    i.key_pressed(egui::Key::ArrowUp)
+                                        || i.key_pressed(egui::Key::ArrowDown)
+                                });
+                                scroll_menu(ui, |ui| {
+                                    for (i, action) in
+                                        shortcuts::MENUS[menu.root].2.iter().enumerate()
+                                    {
+                                        let item = ui.add(
+                                            egui::Button::new(self.view.menu_label(*action))
+                                                .shortcut_text(
+                                                    self.bindings
+                                                        .iter()
+                                                        .find(|b| b.action == *action)
+                                                        .map(Binding::text)
+                                                        .unwrap_or_default(),
+                                                )
+                                                .selected(*row == i),
+                                        );
+                                        if item.hovered() && moved {
+                                            *row = i;
+                                        }
+                                        if stepped && *row == i {
+                                            item.scroll_to_me(None);
+                                        }
+                                        if item.clicked() {
+                                            selected = Some(*action);
+                                        }
                                     }
-                                    if item.clicked() {
-                                        selected = Some(*action);
-                                    }
-                                }
+                                });
                             });
                         dismiss |= !open;
                     }
@@ -1169,6 +1194,12 @@ impl Voir {
                         Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.)),
                         Color32::WHITE,
                     );
+                }
+                // The curves preview covers the tiles, so dragging never invalidates them.
+                if let Some(preview) = self.curves.as_ref().and_then(curves::Dialog::preview) {
+                    let full = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.));
+                    painter.rect_filled(image_rect.intersect(area), 0, Color32::from_gray(37));
+                    painter.image(preview, image_rect, full, Color32::WHITE);
                 }
                 let to_pixel = |p: Pos2| {
                     Pos2::new(
@@ -2056,4 +2087,13 @@ mod tests {
         app.request(Pending::Close, &ctx);
         assert!(app.allow_close);
     }
+}
+
+/// Lays out menu items in a vertical scroll area no taller than the window, so a menu taller
+/// than the window can still reach its last item. egui then moves the popup to fit on screen.
+fn scroll_menu(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let room = ui.ctx().content_rect().height() - 48.0;
+    egui::ScrollArea::vertical()
+        .max_height(room.max(80.0))
+        .show(ui, add_contents);
 }

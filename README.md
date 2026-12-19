@@ -52,6 +52,7 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+R | Resize in pixels or percent, optional aspect lock |
 | Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
 | Ctrl+H | RGB histogram |
+| Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB or Oklab, over the image's histogram. Applying is one undo step. |
 | Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
 | M | Toggle the zoom minimap |
 | P | Switch between the spherical and flat views of an Insta360 photo |
@@ -86,7 +87,7 @@ Dual-fisheye INSP stills and compatible Insta360 DNGs open in an interactive 360
 
 The viewer projects the two lenses onto a sphere, using embedded lens centers and radii when available. It assumes an upright camera and blends the overlap approximately. Nearby objects can show a seam. The view has no stereoscopic depth or automatic horizon leveling. INSV video is unsupported.
 
-Right-click the image for tools. Use the arrow keys to navigate menus, Enter to select, and Escape to dismiss. Tab keeps its normal focus behavior in dialogs. On macOS use Command in place of Ctrl and the system menu bar for application commands. The Edit menu also offers grayscale, inversion, brightness and contrast. Files on disk change only through an explicit export. Undo retains up to 16 versions within a 256 MiB pixel-history budget.
+Right-click the image for tools. Use the arrow keys to navigate menus, Enter to select, and Escape to dismiss. Tab keeps its normal focus behavior in dialogs. On macOS use Command in place of Ctrl and the system menu bar for application commands. The Edit menu also offers grayscale, inversion, brightness, contrast and curves. Files on disk change only through an explicit export. Undo retains up to 16 versions within a 256 MiB pixel-history budget.
 
 ## Image details
 
