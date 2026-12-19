@@ -2,7 +2,7 @@ use eframe::egui::{self, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use voir::tiles::Channel;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Open,
     Export,
@@ -15,6 +15,10 @@ pub enum Action {
     Adjust,
     /// Open the Curves dialog.
     Curves,
+    /// Open the command palette, a searchable list of every action.
+    CommandPalette,
+    /// Stretch the tonal range over the full scale, as one edit.
+    AutoContrast,
     /// Show or hide the Palette page for indexed images.
     Palette,
     FlipH,
@@ -52,6 +56,26 @@ pub enum Action {
     ChannelAlpha,
     /// Show only the luminance.
     ChannelLuminance,
+    /// Show only the Oklab lightness.
+    ChannelOklabLightness,
+    /// Show only the Oklab a (green–red).
+    ChannelOklabA,
+    /// Show only the Oklab b (blue–yellow).
+    ChannelOklabB,
+    /// Show only the Oklab chroma.
+    ChannelOklabChroma,
+    /// Show only the Oklab hue.
+    ChannelOklabHue,
+    /// Show only the HSL/HSV hue.
+    ChannelHue,
+    /// Show only the HSL saturation.
+    ChannelHslSaturation,
+    /// Show only the HSL lightness.
+    ChannelHslLightness,
+    /// Show only the HSV saturation.
+    ChannelHsvSaturation,
+    /// Show only the HSV value.
+    ChannelHsvValue,
     /// Toggle showing a single color channel in its own color instead of gray.
     ChannelTint,
     Undo,
@@ -73,6 +97,8 @@ impl Action {
             Self::Invert => "Invert colors",
             Self::Adjust => "Brightness / contrast…",
             Self::Curves => "Curves…",
+            Self::CommandPalette => "Command palette…",
+            Self::AutoContrast => "Auto contrast",
             Self::Palette => "Palette and display…",
             Self::FlipH => "Flip horizontally",
             Self::FlipV => "Flip vertically",
@@ -99,6 +125,16 @@ impl Action {
             Self::ChannelBlue => "Blue channel",
             Self::ChannelAlpha => "Alpha channel",
             Self::ChannelLuminance => "Luminance",
+            Self::ChannelOklabLightness => "Oklab lightness",
+            Self::ChannelOklabA => "Oklab a (green–red)",
+            Self::ChannelOklabB => "Oklab b (blue–yellow)",
+            Self::ChannelOklabChroma => "Oklab chroma",
+            Self::ChannelOklabHue => "Oklab hue",
+            Self::ChannelHue => "HSL/HSV hue",
+            Self::ChannelHslSaturation => "HSL saturation",
+            Self::ChannelHslLightness => "HSL lightness",
+            Self::ChannelHsvSaturation => "HSV saturation",
+            Self::ChannelHsvValue => "HSV value",
             Self::ChannelTint => "Tint single channel",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -117,6 +153,16 @@ impl Action {
             Self::ChannelBlue => Some(Channel::Blue),
             Self::ChannelAlpha => Some(Channel::Alpha),
             Self::ChannelLuminance => Some(Channel::Luminance),
+            Self::ChannelOklabLightness => Some(Channel::OklabLightness),
+            Self::ChannelOklabA => Some(Channel::OklabA),
+            Self::ChannelOklabB => Some(Channel::OklabB),
+            Self::ChannelOklabChroma => Some(Channel::OklabChroma),
+            Self::ChannelOklabHue => Some(Channel::OklabHue),
+            Self::ChannelHue => Some(Channel::Hue),
+            Self::ChannelHslSaturation => Some(Channel::HslSaturation),
+            Self::ChannelHslLightness => Some(Channel::HslLightness),
+            Self::ChannelHsvSaturation => Some(Channel::HsvSaturation),
+            Self::ChannelHsvValue => Some(Channel::HsvValue),
             _ => None,
         }
     }
@@ -208,13 +254,50 @@ pub fn defaults() -> Vec<Binding> {
         (Grayscale, Key::G, true, true),
         (Invert, Key::I, true, true),
         (Adjust, Key::B, true, false),
-        (Curves, Key::K, true, false),
+        (Curves, Key::K, true, true),
+        (CommandPalette, Key::K, true, false),
+        (CommandPalette, Key::Slash, true, false),
+        (CommandPalette, Key::P, true, true),
+        (AutoContrast, Key::L, true, true),
         (Palette, Key::P, true, false),
     ]
     .into_iter()
     .map(|(a, k, c, s)| Binding::new(a, k, c, s))
     .collect()
 }
+/// Brings bindings saved by an older release up to date: moves shortcuts whose defaults
+/// changed, and gives actions the saved set does not know yet their default shortcuts, leaving
+/// a default unbound where the user already uses its keys.
+pub fn upgrade(bindings: &mut Vec<Binding>) {
+    // Curves moved from Ctrl+K to Ctrl+Shift+K when the command palette took Ctrl+K.
+    for binding in bindings.iter_mut() {
+        if binding.action == Action::Curves
+            && binding.key == Key::K.name()
+            && binding.command
+            && !binding.shift
+            && !binding.alt
+        {
+            binding.shift = true;
+        }
+    }
+    // New releases can introduce actions without invalidating existing bindings. An action
+    // new to the saved set gets all of its default shortcuts.
+    let known: Vec<Action> = bindings.iter().map(|b| b.action).collect();
+    for mut default in defaults() {
+        if !known.contains(&default.action) {
+            if bindings.iter().any(|b| {
+                b.key == default.key
+                    && b.command == default.command
+                    && b.shift == default.shift
+                    && b.alt == default.alt
+            }) {
+                default.key.clear();
+            }
+            bindings.push(default);
+        }
+    }
+}
+
 pub fn pressed(ctx: &egui::Context, bindings: &[Binding]) -> Option<Action> {
     ctx.input(|i| {
         i.events.iter().find_map(|e| {
@@ -236,71 +319,180 @@ pub fn pressed(ctx: &egui::Context, bindings: &[Binding]) -> Option<Action> {
     })
 }
 
-pub const MENUS: &[(&str, Key, &[Action])] = &[
+/// One row of a menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// A row that runs an action.
+    Item(Action),
+    /// A row that opens a submenu of actions, under the given title.
+    Submenu(&'static str, &'static [Action]),
+}
+
+/// The menus: title, Alt mnemonic and rows, in menu-bar order.
+pub const MENUS: &[(&str, Key, &[Entry])] = &[
     (
         "File",
         Key::F,
         &[
-            Action::Open,
-            Action::Export,
-            Action::Delete,
-            Action::Previous,
-            Action::Next,
-            Action::Close,
+            Entry::Item(Action::Open),
+            Entry::Item(Action::Export),
+            Entry::Item(Action::Delete),
+            Entry::Item(Action::Previous),
+            Entry::Item(Action::Next),
+            Entry::Item(Action::Close),
         ],
     ),
     (
         "Edit",
         Key::E,
         &[
-            Action::Undo,
-            Action::Redo,
-            Action::FlipH,
-            Action::FlipV,
-            Action::Left,
-            Action::Right,
-            Action::Crop,
-            Action::Resize,
-            Action::Grayscale,
-            Action::Invert,
-            Action::Adjust,
-            Action::Curves,
+            Entry::Item(Action::Undo),
+            Entry::Item(Action::Redo),
+            Entry::Item(Action::FlipH),
+            Entry::Item(Action::FlipV),
+            Entry::Item(Action::Left),
+            Entry::Item(Action::Right),
+            Entry::Item(Action::Crop),
+            Entry::Item(Action::Resize),
+            Entry::Item(Action::Grayscale),
+            Entry::Item(Action::Invert),
+            Entry::Item(Action::Adjust),
+            Entry::Item(Action::Curves),
+            Entry::Item(Action::AutoContrast),
         ],
     ),
     (
         "View",
         Key::V,
         &[
-            Action::Fit,
-            Action::Actual,
-            Action::Minimap,
-            Action::Panorama,
-            Action::Checkerboard,
-            Action::Seamless,
-            Action::ResizeWindow,
-            Action::Transparent,
-            Action::ChannelComposite,
-            Action::ChannelRed,
-            Action::ChannelGreen,
-            Action::ChannelBlue,
-            Action::ChannelAlpha,
-            Action::ChannelLuminance,
-            Action::ChannelTint,
-            Action::Palette,
-            Action::Fullscreen,
-            Action::Interface,
+            Entry::Item(Action::CommandPalette),
+            Entry::Item(Action::Fit),
+            Entry::Item(Action::Actual),
+            Entry::Item(Action::Minimap),
+            Entry::Item(Action::Panorama),
+            Entry::Item(Action::Checkerboard),
+            Entry::Item(Action::Seamless),
+            Entry::Item(Action::ResizeWindow),
+            Entry::Item(Action::Transparent),
+            Entry::Item(Action::Palette),
+            Entry::Item(Action::Fullscreen),
+            Entry::Item(Action::Interface),
+        ],
+    ),
+    (
+        "Channel",
+        Key::C,
+        &[
+            Entry::Item(Action::ChannelComposite),
+            Entry::Submenu(
+                "RGB",
+                &[
+                    Action::ChannelRed,
+                    Action::ChannelGreen,
+                    Action::ChannelBlue,
+                    Action::ChannelAlpha,
+                    Action::ChannelLuminance,
+                ],
+            ),
+            Entry::Submenu(
+                "Oklab",
+                &[
+                    Action::ChannelOklabLightness,
+                    Action::ChannelOklabA,
+                    Action::ChannelOklabB,
+                    Action::ChannelOklabChroma,
+                    Action::ChannelOklabHue,
+                ],
+            ),
+            Entry::Submenu(
+                "HSL",
+                &[
+                    Action::ChannelHue,
+                    Action::ChannelHslSaturation,
+                    Action::ChannelHslLightness,
+                ],
+            ),
+            Entry::Submenu(
+                "HSV",
+                &[
+                    Action::ChannelHue,
+                    Action::ChannelHsvSaturation,
+                    Action::ChannelHsvValue,
+                ],
+            ),
+            Entry::Item(Action::ChannelTint),
         ],
     ),
     (
         "Tools",
         Key::T,
         &[
-            Action::Ruler,
-            Action::Picker,
-            Action::Histogram,
-            Action::Overview,
-            Action::Exif,
+            Entry::Item(Action::Ruler),
+            Entry::Item(Action::Picker),
+            Entry::Item(Action::Histogram),
+            Entry::Item(Action::Overview),
+            Entry::Item(Action::Exif),
         ],
     ),
-    ("Preferences", Key::P, &[Action::Settings]),
+    ("Preferences", Key::P, &[Entry::Item(Action::Settings)]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bindings a release before the command palette saved: Curves on Ctrl+K.
+    fn before_palette() -> Vec<Binding> {
+        let mut saved: Vec<Binding> = defaults()
+            .into_iter()
+            .filter(|b| b.action != Action::CommandPalette)
+            .collect();
+        let curves = saved
+            .iter_mut()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        curves.shift = false;
+        saved
+    }
+
+    #[test]
+    fn upgrading_moves_curves_off_ctrl_k_and_adds_every_palette_shortcut() {
+        let mut bindings = before_palette();
+        upgrade(&mut bindings);
+        let curves = bindings
+            .iter()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        assert_eq!(
+            curves.text(),
+            Binding::new(Action::Curves, Key::K, true, true).text()
+        );
+
+        let palette: Vec<_> = bindings
+            .iter()
+            .filter(|b| b.action == Action::CommandPalette)
+            .collect();
+        assert_eq!(palette.len(), 3);
+        assert!(
+            palette.iter().all(|b| !b.key.is_empty()),
+            "no default collides"
+        );
+        assert!(palette[0].matches(Key::K, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn upgrading_keeps_a_custom_curves_shortcut() {
+        let mut bindings = before_palette();
+        let curves = bindings
+            .iter_mut()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        curves.key = Key::U.name().into();
+        upgrade(&mut bindings);
+        let curves = bindings
+            .iter()
+            .find(|b| b.action == Action::Curves)
+            .unwrap();
+        assert!(curves.matches(Key::U, Modifiers::COMMAND));
+    }
+}

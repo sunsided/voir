@@ -1,4 +1,6 @@
+mod commands;
 mod curves;
+mod histogram;
 mod inspector;
 mod navigation;
 mod panorama;
@@ -6,7 +8,7 @@ mod picker;
 mod retro;
 mod rulers;
 use crate::config;
-use crate::shortcuts::{self, Action, Binding};
+use crate::shortcuts::{self, Action, Binding, Entry};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 use voir::{
@@ -42,6 +44,8 @@ enum Deletion {
 struct Menu {
     root: usize,
     row: Option<usize>,
+    /// The highlighted row of the open submenu, if the row under `row` opened one.
+    sub: Option<usize>,
 }
 
 /// How images are shown; kept in the configuration file.
@@ -166,6 +170,8 @@ pub struct Voir {
     picker: picker::Picker,
     camera: Option<panorama::Camera>,
     histogram: bool,
+    /// Single-channel counts behind the histogram overlay.
+    histogram_cache: histogram::Cache,
     metadata: bool,
     details: inspector::Details,
     /// The first image opened in a window sizes the window to it, once its canvas has been laid out.
@@ -184,7 +190,12 @@ pub struct Voir {
     quality: u8,
     optimize: bool,
     settings: bool,
-    capture: Option<Action>,
+    /// Index into `bindings` of the shortcut being recorded in the Keyboard shortcuts window.
+    capture: Option<usize>,
+    /// The open command palette.
+    commands: Option<commands::Palette>,
+    /// Actions run from the command palette, most recent first.
+    recent: Vec<Action>,
     bindings: Vec<Binding>,
     fullscreen: bool,
     menu: Option<Menu>,
@@ -249,20 +260,7 @@ impl Voir {
             s.text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
         });
-        // New releases can introduce actions without invalidating existing bindings.
-        for mut default in shortcuts::defaults() {
-            if !bindings.iter().any(|b| b.action == default.action) {
-                if bindings.iter().any(|b| {
-                    b.key == default.key
-                        && b.command == default.command
-                        && b.shift == default.shift
-                        && b.alt == default.alt
-                }) {
-                    default.key.clear();
-                }
-                bindings.push(default);
-            }
-        }
+        shortcuts::upgrade(&mut bindings);
         let repaint = ctx.clone();
         let mut app = Self {
             #[cfg(target_os = "linux")]
@@ -303,6 +301,7 @@ impl Voir {
             picker: picker::Picker::new(cc.storage),
             camera: None,
             histogram: false,
+            histogram_cache: histogram::Cache::default(),
             metadata: false,
             details: Default::default(),
             fit_window: false,
@@ -320,6 +319,8 @@ impl Voir {
             optimize: true,
             settings: false,
             capture: None,
+            commands: None,
+            recent: Vec::new(),
             bindings: bindings.clone(),
             fullscreen: false,
             menu: None,
@@ -573,6 +574,42 @@ impl Voir {
             }
         }
     }
+    /// Shows the open command palette and runs the action picked in it.
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        let Some(mut palette) = self.commands.take() else {
+            return;
+        };
+        let outcome = commands::show(
+            ctx,
+            &mut palette,
+            &self.recent,
+            &|action| self.view.menu_label(action),
+            &|action| self.shortcut(action),
+        );
+        match outcome {
+            commands::Outcome::Open => self.commands = Some(palette),
+            commands::Outcome::Close => {}
+            commands::Outcome::Run(action) => {
+                commands::remember(&mut self.recent, action);
+                if action != Action::Interface || !self.blocked() {
+                    self.action(action, ctx);
+                }
+            }
+        }
+    }
+    /// Stretches the image's tonal range over the full scale as one edit, like Auto in Curves.
+    fn auto_contrast(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let space = voir::curves::Space::Srgb;
+        let bins = voir::curves::histogram(&doc.pixels.image, space);
+        let curves = voir::curves::Curves::auto(space, &bins);
+        if curves.is_identity() {
+            self.status = "The image already spans the full tonal range".into();
+            return;
+        }
+
+        self.edit(Edit::Curves(std::sync::Arc::new(curves.compile())));
+    }
     fn edit(&mut self, op: Edit) {
         if !self.editable() {
             return;
@@ -688,18 +725,25 @@ impl Voir {
             Action::Adjust => self.adjustments = true,
             Action::Palette => {
                 if let Some(page) = &mut self.retro {
-                    let shown = page.open && !self.metadata && !self.histogram;
+                    let shown = page.open && !self.metadata;
                     page.open = !shown;
                     self.palette_closed = shown;
                     if page.open {
                         self.metadata = false;
-                        self.histogram = false;
                     }
                 }
+            }
+            Action::CommandPalette => {
+                self.menu = None;
+                self.commands = match self.commands {
+                    Some(_) => None,
+                    None => Some(commands::Palette::new()),
+                };
             }
             Action::Curves if self.doc.is_some() => {
                 self.curves.get_or_insert_with(curves::Dialog::new);
             }
+            Action::AutoContrast => self.auto_contrast(),
             Action::FlipH => self.edit(Edit::FlipH),
             Action::FlipV => self.edit(Edit::FlipV),
             Action::Left => self.edit(Edit::Left),
@@ -809,11 +853,20 @@ impl Voir {
         }
     }
     fn menus(&mut self, ui: &mut egui::Ui) {
-        for (label, _, actions) in shortcuts::MENUS {
+        for (label, _, entries) in shortcuts::MENUS {
             ui.menu_button(*label, |ui| {
                 scroll_menu(ui, |ui| {
-                    for action in *actions {
-                        self.menu_item(ui, *action);
+                    for entry in *entries {
+                        match entry {
+                            Entry::Item(action) => self.menu_item(ui, *action),
+                            Entry::Submenu(title, actions) => {
+                                ui.menu_button(*title, |ui| {
+                                    for action in *actions {
+                                        self.menu_item(ui, *action);
+                                    }
+                                });
+                            }
+                        }
                     }
                 });
             });
@@ -896,36 +949,63 @@ impl Voir {
                 && let Some(root) = shortcuts::MENUS.iter().position(|(_, k, _)| *k == key)
             {
                 ctx.memory_mut(|m| m.stop_text_input());
-                self.menu = Some(Menu { root, row: Some(0) });
+                self.menu = Some(Menu {
+                    root,
+                    row: Some(0),
+                    sub: None,
+                });
             } else if let Some(menu) = &mut self.menu
                 && !modifiers.any()
             {
                 use egui::Key::*;
-                let actions = shortcuts::MENUS[menu.root].2;
+                let entries = shortcuts::MENUS[menu.root].2;
+                let submenu = menu.row.and_then(|row| match entries[row] {
+                    Entry::Submenu(_, actions) => Some(actions),
+                    Entry::Item(_) => None,
+                });
                 match key {
+                    ArrowRight if menu.sub.is_none() && submenu.is_some() => menu.sub = Some(0),
+                    ArrowLeft if menu.sub.is_some() => menu.sub = None,
                     ArrowLeft | ArrowRight => {
+                        menu.sub = None;
                         let count = shortcuts::MENUS.len();
                         menu.root =
                             (menu.root + if key == ArrowRight { 1 } else { count - 1 }) % count;
                         menu.row = menu.row.map(|_| 0);
                     }
                     ArrowUp | ArrowDown => {
-                        let count = actions.len();
-                        menu.row = Some(if key == ArrowDown {
-                            menu.row.map_or(0, |row| (row + 1) % count)
+                        if let (Some(sub), Some(actions)) = (&mut menu.sub, submenu) {
+                            *sub = step(*sub, actions.len(), key == ArrowDown);
                         } else {
-                            (menu.row.unwrap_or(0) + count - 1) % count
-                        });
+                            let count = entries.len();
+                            menu.row = Some(match menu.row {
+                                Some(row) => step(row, count, key == ArrowDown),
+                                None if key == ArrowDown => 0,
+                                None => count - 1,
+                            });
+                        }
                     }
                     Enter | Space => {
-                        if let Some(row) = menu.row {
-                            let action = actions[row];
+                        let chosen = match (menu.row, menu.sub, submenu) {
+                            (Some(_), Some(sub), Some(actions)) => Some(actions[sub]),
+                            (Some(_), None, Some(_)) => {
+                                menu.sub = Some(0);
+                                None
+                            }
+                            (Some(row), _, None) => match entries[row] {
+                                Entry::Item(action) => Some(action),
+                                Entry::Submenu(..) => None,
+                            },
+                            (None, ..) => {
+                                menu.row = Some(0);
+                                None
+                            }
+                        };
+                        if let Some(action) = chosen {
                             self.menu = None;
                             if action != Action::Interface {
                                 self.action(action, ctx);
                             }
-                        } else {
-                            menu.row = Some(0);
                         }
                     }
                     Escape => self.menu = None,
@@ -974,13 +1054,23 @@ impl Voir {
                             } else {
                                 menu.root = index;
                                 menu.row = Some(0);
+                                menu.sub = None;
                             }
                         } else if moved && response.hovered() && menu.row.is_some() && !active {
                             menu.root = index;
                             menu.row = Some(0);
+                            menu.sub = None;
                         }
                         roots.push(response);
                     }
+                    let sub = &mut menu.sub;
+                    let shortcut = |action: Action| {
+                        self.bindings
+                            .iter()
+                            .find(|b| b.action == action)
+                            .map(Binding::text)
+                            .unwrap_or_default()
+                    };
                     if let Some(row) = &mut menu.row {
                         let mut open = true;
                         egui::Popup::menu(&roots[menu.root])
@@ -993,28 +1083,50 @@ impl Voir {
                                         || i.key_pressed(egui::Key::ArrowDown)
                                 });
                                 scroll_menu(ui, |ui| {
-                                    for (i, action) in
+                                    for (i, entry) in
                                         shortcuts::MENUS[menu.root].2.iter().enumerate()
                                     {
+                                        let (label, keys) = match entry {
+                                            Entry::Item(action) => {
+                                                (self.view.menu_label(*action), shortcut(*action))
+                                            }
+                                            Entry::Submenu(title, _) => {
+                                                (format!("     {title}"), "›".to_owned())
+                                            }
+                                        };
                                         let item = ui.add(
-                                            egui::Button::new(self.view.menu_label(*action))
-                                                .shortcut_text(
-                                                    self.bindings
-                                                        .iter()
-                                                        .find(|b| b.action == *action)
-                                                        .map(Binding::text)
-                                                        .unwrap_or_default(),
-                                                )
+                                            egui::Button::new(label)
+                                                .shortcut_text(keys)
                                                 .selected(*row == i),
                                         );
-                                        if item.hovered() && moved {
+                                        if item.hovered() && moved && *row != i {
                                             *row = i;
+                                            *sub = None;
                                         }
                                         if stepped && *row == i {
                                             item.scroll_to_me(None);
                                         }
-                                        if item.clicked() {
-                                            selected = Some(*action);
+                                        match entry {
+                                            Entry::Item(action) => {
+                                                if item.clicked() {
+                                                    selected = Some(*action);
+                                                }
+                                            }
+                                            Entry::Submenu(_, actions) => {
+                                                if (item.clicked() || (item.hovered() && moved))
+                                                    && sub.is_none()
+                                                {
+                                                    *sub = Some(0);
+                                                }
+                                                if *row == i
+                                                    && let Some(current) = sub
+                                                {
+                                                    selected = selected.or(submenu_popup(
+                                                        &item, actions, current, moved, &self.view,
+                                                        &shortcut,
+                                                    ));
+                                                }
+                                            }
                                         }
                                     }
                                 });
@@ -1393,6 +1505,16 @@ impl Voir {
                     self.fit = false;
                     ui.ctx().request_repaint();
                 }
+                if self.histogram {
+                    histogram::overlay(
+                        ui,
+                        area,
+                        &mut self.histogram_cache,
+                        self.id,
+                        doc,
+                        self.view.channel,
+                    );
+                }
                 if self.picker.canvas(
                     ui,
                     &response,
@@ -1576,15 +1698,15 @@ impl Voir {
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
                                 .show(ui, |ui| {
-                                    for binding in &self.bindings {
+                                    for (index, binding) in self.bindings.iter().enumerate() {
                                         ui.label(binding.action.label());
-                                        let label = if self.capture == Some(binding.action) {
+                                        let label = if self.capture == Some(index) {
                                             "Press a shortcut…".into()
                                         } else {
                                             binding.text()
                                         };
                                         if ui.button(label).clicked() {
-                                            self.capture = Some(binding.action);
+                                            self.capture = Some(index);
                                         }
                                         ui.end_row();
                                     }
@@ -1807,8 +1929,10 @@ impl eframe::App for Voir {
                 self.action(action, &ctx);
             }
         }
-        let menu_handled = self.capture.is_none() && self.menu_input(&ctx);
-        if let Some(action) = self.capture
+        self.command_palette(&ctx);
+        let menu_handled =
+            self.capture.is_none() && self.commands.is_none() && self.menu_input(&ctx);
+        if let Some(index) = self.capture
             && self.pending.is_none()
         {
             if let Some((key, modifiers)) = ctx.input(|i| {
@@ -1828,11 +1952,12 @@ impl eframe::App for Voir {
             }) {
                 if key != egui::Key::Escape {
                     // Swap collisions so every action remains reachable.
-                    let old = self.bindings.iter().find(|b| b.action == action).cloned();
-                    if let Some(other) = self
+                    let old = self.bindings.get(index).cloned();
+                    if let Some((_, other)) = self
                         .bindings
                         .iter_mut()
-                        .find(|b| b.action != action && b.matches(key, modifiers))
+                        .enumerate()
+                        .find(|(i, b)| *i != index && b.matches(key, modifiers))
                         && let Some(old) = old
                     {
                         other.key = old.key;
@@ -1840,7 +1965,7 @@ impl eframe::App for Voir {
                         other.shift = old.shift;
                         other.alt = old.alt;
                     }
-                    if let Some(b) = self.bindings.iter_mut().find(|b| b.action == action) {
+                    if let Some(b) = self.bindings.get_mut(index) {
                         b.key = key.name().into();
                         b.command = modifiers.command;
                         b.shift = modifiers.shift;
@@ -2058,6 +2183,39 @@ mod tests {
         });
     }
     #[test]
+    fn keyboard_menu_opens_and_runs_submenu_entries() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = app();
+        let none = Modifiers::NONE;
+        input(&mut app, &ctx, Modifiers::ALT, Some(Key::C));
+        let root = shortcuts::MENUS
+            .iter()
+            .position(|(title, _, _)| *title == "Channel")
+            .unwrap();
+        assert_eq!(
+            app.menu.as_ref().map(|m| (m.root, m.row, m.sub)),
+            Some((root, Some(0), None))
+        );
+
+        // Row 1 is the RGB submenu: Right opens it, Left closes it again.
+        input(&mut app, &ctx, none, Some(Key::ArrowDown));
+        input(&mut app, &ctx, none, Some(Key::ArrowRight));
+        assert_eq!(app.menu.as_ref().and_then(|m| m.sub), Some(0));
+        input(&mut app, &ctx, none, Some(Key::ArrowLeft));
+        assert_eq!(
+            app.menu.as_ref().map(|m| (m.root, m.sub)),
+            Some((root, None))
+        );
+
+        // Enter opens it too; Down moves inside it, and Enter runs the entry.
+        input(&mut app, &ctx, none, Some(Key::Enter));
+        input(&mut app, &ctx, none, Some(Key::ArrowDown));
+        input(&mut app, &ctx, none, Some(Key::Enter));
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.channel, voir::tiles::Channel::Green);
+    }
+
+    #[test]
     fn default_canvas_is_clear_and_alt_menu_supports_keyboard_navigation() {
         let (ctx, mut app) = app();
         assert!(app.menu.is_none());
@@ -2080,7 +2238,8 @@ mod tests {
             app.menu,
             Some(Menu {
                 root: 1,
-                row: Some(0)
+                row: Some(0),
+                sub: None,
             })
         );
         input(
@@ -2096,7 +2255,8 @@ mod tests {
             app.menu,
             Some(Menu {
                 root: 2,
-                row: Some(0)
+                row: Some(0),
+                sub: None,
             })
         );
     }
@@ -2215,11 +2375,62 @@ mod tests {
     }
 }
 
+/// The next row after `row` in a menu of `count` rows, wrapping around; the previous one when
+/// `down` is false.
+fn step(row: usize, count: usize, down: bool) -> usize {
+    if down {
+        (row + 1) % count
+    } else {
+        (row + count - 1) % count
+    }
+}
+
+/// Shows a submenu of `actions` beside the row `anchor`, with `current` highlighted, and returns
+/// the action clicked, if any.
+fn submenu_popup(
+    anchor: &egui::Response,
+    actions: &[Action],
+    current: &mut usize,
+    moved: bool,
+    view: &ViewOptions,
+    shortcut: &dyn Fn(Action) -> String,
+) -> Option<Action> {
+    let mut clicked = None;
+    egui::Popup::menu(anchor)
+        .id(anchor.id.with("submenu"))
+        .open(true)
+        .align(egui::RectAlign::RIGHT_START)
+        .show(|ui| {
+            ui.set_min_width(248.0);
+            ui.spacing_mut().button_padding = egui::vec2(12., 8.);
+            for (i, action) in actions.iter().enumerate() {
+                let item = ui.add(
+                    egui::Button::new(view.menu_label(*action))
+                        .shortcut_text(shortcut(*action))
+                        .selected(*current == i),
+                );
+                if item.hovered() && moved {
+                    *current = i;
+                }
+                if item.clicked() {
+                    clicked = Some(*action);
+                }
+            }
+        });
+
+    clicked
+}
+
 /// Lays out menu items in a vertical scroll area no taller than the window, so a menu taller
 /// than the window can still reach its last item. egui then moves the popup to fit on screen.
+///
+/// The popup's ui starts at egui's default area height (400 points) and then keeps the size of
+/// its last frame, so a scroll area in it would never grow past that; raising the ui's limit
+/// first lets a long menu use the whole window.
 fn scroll_menu(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let room = ui.ctx().content_rect().height() - 48.0;
+    let room = (ui.ctx().content_rect().height() - 48.0).max(80.0);
+    ui.set_max_height(room);
     egui::ScrollArea::vertical()
-        .max_height(room.max(80.0))
+        .max_height(room)
         .show(ui, add_contents);
 }

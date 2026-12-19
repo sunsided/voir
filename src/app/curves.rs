@@ -24,6 +24,8 @@ const PREVIEW_SIDE: u32 = 1600;
 const EDITOR_SIDE: f32 = 360.0;
 /// How close, in points, the pointer must be to grab a point.
 const GRAB_RADIUS: f32 = 10.0;
+/// How far, in points, a point must be dragged out of the graph to be removed.
+const REMOVE_DISTANCE: f32 = 24.0;
 /// Colors of the three channel histograms when all are shown at once.
 const CHANNEL_COLORS: [Color32; 3] = [
     Color32::from_rgb(255, 111, 130),
@@ -44,6 +46,8 @@ pub(super) struct Dialog {
     channel: usize,
     /// Index of the point being dragged, if any.
     drag: Option<usize>,
+    /// Index of the point last clicked or dragged, whose levels the readout shows.
+    selected: Option<usize>,
     /// Histogram of the image in a color space, cached per document revision and space.
     histogram: Option<((Source, Space), Bins)>,
     /// Downscaled copy of the image the preview is computed from.
@@ -61,6 +65,7 @@ impl Dialog {
             curves: Curves::default(),
             channel: 0,
             drag: None,
+            selected: None,
             histogram: None,
             base: None,
             preview: None,
@@ -86,7 +91,8 @@ impl Dialog {
         self.controls(ui);
         let histogram = self.histogram(doc, source);
         self.stale |= self.editor(ui, &histogram);
-        let applied = self.buttons(ui, editable);
+        self.readout(ui);
+        let applied = self.buttons(ui, editable, &histogram);
         self.refresh_preview(ui.ctx(), doc, source);
 
         applied
@@ -115,14 +121,24 @@ impl Dialog {
                 if tab(ui, name, self.channel == index).clicked() {
                     self.channel = index;
                     self.drag = None;
+                    self.selected = None;
                 }
             }
         });
         ui.add_space(6.);
     }
 
-    /// Reset and Apply. Returns the compiled curves when Apply was clicked.
-    fn buttons(&mut self, ui: &mut Ui, editable: bool) -> Option<Arc<Mapping>> {
+    /// The input and output level of the selected point, on a 0 to 255 scale.
+    fn readout(&self, ui: &mut Ui) {
+        let text = match self.selected.and_then(|i| self.curve().points().get(i)) {
+            Some([x, y]) => format!("Input {:.0}    Output {:.0}", x * 255.0, y * 255.0),
+            None => " ".to_owned(),
+        };
+        ui.label(RichText::new(text).monospace().size(12.).color(SUB));
+    }
+
+    /// Auto, Reset and Apply. Returns the compiled curves when Apply was clicked.
+    fn buttons(&mut self, ui: &mut Ui, editable: bool, histogram: &Bins) -> Option<Arc<Mapping>> {
         let mut applied = None;
         ui.add_space(6.);
         ui.horizontal(|ui| {
@@ -130,8 +146,21 @@ impl Dialog {
                 egui::Button::new(RichText::new(text).size(12.).color(SUB))
                     .frame_when_inactive(false)
             };
+            if ui
+                .add(quiet("Auto"))
+                .on_hover_text("Stretch the tonal range, clipping the darkest and brightest 0.1 %")
+                .clicked()
+            {
+                self.curves = Curves::auto(self.curves.space, histogram);
+                self.channel = 0;
+                self.drag = None;
+                self.selected = None;
+                self.stale = true;
+            }
+
             if ui.add(quiet("Reset curve")).clicked() {
                 *self.curve_mut() = Curve::default();
+                self.selected = None;
                 self.stale = true;
             }
 
@@ -154,9 +183,13 @@ impl Dialog {
             });
         });
         ui.label(
-            RichText::new("Drag to add or move points. Double-click a point to remove it.")
-                .size(12.)
-                .color(SUB),
+            RichText::new(
+                "Click or drag to add and move points. Drag an end point sideways to set the \
+                 black or white level. Drag a point out of the graph, or double-click it, to \
+                 remove it.",
+            )
+            .size(12.)
+            .color(SUB),
         );
 
         applied
@@ -169,6 +202,7 @@ impl Dialog {
             ..Curves::default()
         };
         self.drag = None;
+        self.selected = None;
         self.stale = true;
     }
 
@@ -229,43 +263,69 @@ impl Dialog {
     }
 
     /// Adds, moves and removes points from pointer input on the editor.
+    ///
+    /// A click or drag on empty space adds a point; dragging moves the point under the pointer;
+    /// a double-click, or dragging an inner point [`REMOVE_DISTANCE`] out of the graph, removes it.
     fn edit_points(&mut self, response: &egui::Response, rect: Rect) -> bool {
+        if response.drag_stopped() {
+            self.drag = None;
+        }
+
         let Some(pointer) = response.interact_pointer_pos() else {
             return false;
         };
         let value = from_screen(rect, pointer);
         let nearest = self.nearest_point(rect, pointer);
         if response.double_clicked() {
-            if let Some(index) = nearest {
-                self.curve_mut().remove(index);
-                self.drag = None;
-                return true;
-            }
-
-            return false;
+            return nearest.is_some_and(|index| self.remove(index));
         }
 
         if response.drag_started() {
+            // egui reports a drag only once the pointer has moved, so grab what lay under the
+            // press, not under the pointer now.
+            let origin = response
+                .ctx
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(pointer);
+            let nearest = self.nearest_point(rect, origin);
+            let value = from_screen(rect, origin);
             self.drag = nearest.or_else(|| self.curve_mut().insert(value));
+            self.selected = self.drag;
             return self.drag.is_some() && nearest.is_none();
         }
 
-        if response.clicked() && nearest.is_none() {
-            return self.curve_mut().insert(value).is_some();
+        if response.clicked() {
+            self.selected = nearest.or_else(|| self.curve_mut().insert(value));
+            return nearest.is_none() && self.selected.is_some();
         }
 
-        if response.dragged()
-            && let Some(index) = self.drag
-        {
-            self.curve_mut().move_point(index, value);
-            return true;
+        match self.drag.filter(|_| response.dragged()) {
+            Some(index)
+                if !rect.expand(REMOVE_DISTANCE).contains(pointer) && self.remove(index) =>
+            {
+                self.drag = None;
+                true
+            }
+            Some(index) => {
+                self.curve_mut().move_point(index, value);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes inner point `index` and clears the selection; end points stay. Returns whether a
+    /// point was removed.
+    fn remove(&mut self, index: usize) -> bool {
+        let count = self.curve().points().len();
+        if index == 0 || index + 1 == count {
+            return false;
         }
 
-        if response.drag_stopped() {
-            self.drag = None;
-        }
+        self.curve_mut().remove(index);
+        self.selected = None;
 
-        false
+        true
     }
 
     /// Index of the point within [`GRAB_RADIUS`] of `pointer`, if any.
@@ -283,9 +343,9 @@ impl Dialog {
     /// Draws the histogram behind the curve: the selected channel, or all three for the master
     /// curve in RGB spaces.
     fn paint_histogram(&self, painter: &egui::Painter, rect: Rect, histogram: &Bins) {
-        let channels: Vec<usize> = match (self.channel, self.curves.space) {
-            (0, Space::Oklab) => vec![0],
-            (0, _) => vec![0, 1, 2],
+        let channels: Vec<usize> = match (self.channel, self.curves.space.master_channel()) {
+            (0, Some(master)) => vec![master],
+            (0, None) => vec![0, 1, 2],
             (i, _) => vec![i - 1],
         };
         for &channel in &channels {
@@ -328,7 +388,7 @@ impl Dialog {
         painter.add(egui::Shape::line(line, Stroke::new(2.0_f32, ACCENT)));
         for (index, &point) in curve.points().iter().enumerate() {
             let center = to_screen(rect, point);
-            if self.drag == Some(index) {
+            if self.selected == Some(index) {
                 painter.circle_filled(center, 5.0_f32, ACCENT);
             } else {
                 painter.circle_stroke(center, 4.5_f32, Stroke::new(1.5_f32, ACCENT));

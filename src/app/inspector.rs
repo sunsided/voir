@@ -49,9 +49,8 @@ impl Voir {
         let palette = self.retro.as_ref().is_some_and(|page| page.open)
             && !curves
             && !self.metadata
-            && !self.histogram
             && !tool_panel;
-        if !self.histogram && !self.metadata && !tool_panel && !curves && !palette {
+        if !self.metadata && !tool_panel && !curves && !palette {
             return;
         }
         let editable = self.editable();
@@ -79,8 +78,6 @@ impl Voir {
                         "Palette"
                     } else if self.metadata {
                         "Image details"
-                    } else if self.histogram {
-                        "Histogram"
                     } else {
                         "Tools"
                     };
@@ -103,7 +100,6 @@ impl Voir {
                                 self.palette_closed = true;
                                 return;
                             }
-                            self.histogram = false;
                             self.metadata = false;
                             if tool_panel {
                                 self.tool = Tool::View;
@@ -139,12 +135,8 @@ impl Voir {
                             rendered = page.ui(ui, doc, editable);
                             return;
                         }
-                        let doc = self.doc.as_ref().unwrap();
-                        if self.histogram {
-                            histogram(ui, doc);
-                        }
                         if self.metadata {
-                            self.details.show(ui, doc);
+                            self.details.show(ui, self.doc.as_ref().unwrap());
                         }
                     });
             });
@@ -787,46 +779,6 @@ fn source_details(ui: &mut Ui, meta: &Metadata) {
     } else if meta.tags.is_empty() {
         row(ui, "EXIF", "No tags found", false);
     }
-}
-
-fn histogram(ui: &mut Ui, doc: &Document) {
-    let colors = [Color32::from_rgb(255, 111, 130), ACCENT, CODE];
-    let bins = &doc.pixels.histogram;
-    let maximum = bins.iter().flatten().copied().max().unwrap_or(1).max(1) as f32;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 106.), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, 6, Color32::from_rgb(15, 17, 20));
-    let chart = r.shrink(8.);
-    for n in 1..4 {
-        p.vline(
-            chart.left() + n as f32 * chart.width() / 4.,
-            chart.y_range(),
-            Stroke::new(1.0_f32, LINE),
-        );
-    }
-    for (channel, color) in bins.iter().zip(colors) {
-        let points = channel
-            .iter()
-            .enumerate()
-            .map(|(i, count)| {
-                egui::pos2(
-                    chart.left() + i as f32 / 255. * chart.width(),
-                    chart.bottom() - *count as f32 / maximum * chart.height(),
-                )
-            })
-            .collect();
-        p.add(egui::Shape::line(points, Stroke::new(1.25_f32, color)));
-    }
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("0").monospace().size(11.).color(SUB));
-        for (label, color) in ["Red", "Green", "Blue"].into_iter().zip(colors) {
-            ui.label(RichText::new(label).size(11.).color(color));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new("255").monospace().size(11.).color(SUB));
-        });
-    });
-    ui.add_space(8.);
 }
 
 #[cfg(test)]
