@@ -1,5 +1,6 @@
 mod app;
 mod cli;
+mod config;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod shortcuts;
@@ -26,6 +27,12 @@ fn main() -> eframe::Result {
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(std::thread::available_parallelism().map_or(2, |n| n.get().min(4)))
         .build_global();
+    let (store, loaded) = config::Store::open(config::path());
+    let min_window = match &loaded {
+        config::Loaded::Read(config) => config.window,
+        _ => config::Window::default(),
+    }
+    .min_size();
     let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("voir")
@@ -34,7 +41,7 @@ fn main() -> eframe::Result {
             // wgpu chooses the surface alpha mode once, when creating the window.
             .with_transparent(true)
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size(app::MIN_WINDOW)
+            .with_min_inner_size(min_window)
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -52,6 +59,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "voir",
         options,
-        Box::new(move |cc| Ok(Box::new(app::Voir::new(cc, path)))),
+        Box::new(move |cc| Ok(Box::new(app::Voir::new(cc, path, store, loaded)))),
     )
 }

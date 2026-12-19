@@ -251,7 +251,7 @@ fn structured(text: &str) -> (&'static str, Json) {
         ("JSON", json)
     } else if let Some(yaml) = serde_yaml_ng::from_str(text).ok().and_then(tree) {
         ("YAML", yaml)
-    } else if let Some(nova) = novafile_serde::from_str(text).ok().and_then(tree) {
+    } else if let Some(nova) = novafile::serde::from_str(text).ok().and_then(tree) {
         ("NOVA", nova)
     } else {
         ("TEXT", Json::String(text.to_owned()))

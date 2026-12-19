@@ -76,11 +76,37 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+, | Rebind shortcuts (persisted between launches) |
 | Escape | Dismiss active tool/window, otherwise close; protect unsaved edits |
 
-The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. The window wraps each image snugly: it takes the image's size, or is scaled down with it to fit the screen, so the image fills it edge to edge; it never gets smaller than 640 × 440, so smaller images keep bars. Turn off **View → Resize window to each image** to fit only the first image and keep the window's size while browsing, or **View → Seamless fit** to keep a margin around the image. The View menu remembers the seamless fit, minimap, checkerboard and window transparency settings. Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
+The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. The window wraps each image snugly: it takes the image's size, or is scaled down with it to fit the screen, so the image fills it edge to edge; it never gets smaller than its minimum size, 640 × 440 unless [configured](#configuration), so smaller images keep bars. Turn off **View → Resize window to each image** to fit only the first image and keep the window's size while browsing, or **View → Seamless fit** to keep a margin around the image. The View menu's settings are saved in the [configuration file](#configuration). Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
 
 Drag down from the top ruler for a horizontal guide or right from the left ruler for a vertical guide. Drag a guide to reposition it or return it to a ruler to remove it. Guides follow the image as you zoom and pan. They stay with the current image when you hide the rulers and never appear in exports.
 
 The picker reads full-resolution pixels and suggests a nearby CSS color name. Hold Shift and move one magnifier cell to step one source pixel, even when zoomed out. Saved swatches retain their RGBA values across files and restarts. Click a swatch to copy it in HEX, RGB or HSL, or click × to remove it. HEX includes alpha.
+
+## Configuration
+
+voir keeps its view settings and the window's minimum size in `config.nova`, a [NOVA](https://novafile.dev/) text file:
+
+| Platform | Path |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/voir/config.nova`, by default `~/.config/voir/config.nova` |
+| macOS | `~/Library/Application Support/voir/config.nova` |
+| Windows | `%APPDATA%\voir\config.nova` |
+
+It is created when voir first closes and can be edited by hand while voir is closed:
+
+```
+@schema voir-config@1.0.0
+view:
+  seamless: true        # fit images edge to edge
+  resize_window: false  # keep the window's size while browsing
+window:
+  min_width: 800
+  min_height: 600
+```
+
+Keys you leave out take their defaults. [`assets/config.novs`](assets/config.novs) is the schema, with every key, its default and its allowed range; Linux packages install it as `/usr/share/voir/config.novs`. Check a file with `nvf validate config.nova --schema config.novs`. When a setting changes in voir, only that key is written back, so your comments and layout stay. A file that does not match the schema is ignored with a warning on standard error and never overwritten.
+
+Keyboard shortcuts and saved colors are still stored with the window state, under `~/.local/share/voir` on Linux.
 
 ## Insta360 photos
 
