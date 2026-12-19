@@ -72,6 +72,7 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | F / 1 | Fit / native pixel size |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+Shift+S | Save as / convert |
+| F2 | Rename the file in its folder. The name is shown selected, so it can also be copied; Enter renames, Escape cancels. voir never replaces another file with the new name. |
 | Delete | Move the file to the trash after confirming with Enter. The image stays open, so it can still be saved. If the trash refuses the file, voir offers to delete it permanently. |
 | S / D / C | In “Keep your changes”, open Save as / discard / cancel |
 | F11 | Fullscreen |

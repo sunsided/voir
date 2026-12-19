@@ -6,12 +6,13 @@ mod inspector;
 mod navigation;
 mod panorama;
 mod picker;
+mod rename;
 mod retro;
 mod rulers;
 use crate::config;
 use crate::shortcuts::{self, Action, Binding, Entry};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use voir::{
     document::Document,
     imaging::Edit,
@@ -161,6 +162,8 @@ pub struct Voir {
     pending: Option<Pending>,
     /// The open deletion prompt, if any.
     delete: Option<Deletion>,
+    /// The Rename dialog, while open.
+    rename: Option<rename::Dialog>,
     /// A delete job is running on the backend.
     deleting: bool,
     exit_after_save: bool,
@@ -295,6 +298,7 @@ impl Voir {
             dialog: false,
             pending: None,
             delete: None,
+            rename: None,
             deleting: false,
             exit_after_save: false,
             allow_close: false,
@@ -360,6 +364,7 @@ impl Voir {
             || self.pending.is_some()
             || self.export_target.is_some()
             || self.delete.is_some()
+            || self.rename.is_some()
             || self.deleting
     }
     fn editable(&self) -> bool {
@@ -690,7 +695,7 @@ impl Voir {
                 self.exit_after_save = false;
                 return;
             }
-            if self.delete.take().is_some() {
+            if self.delete.take().is_some() || self.rename.take().is_some() {
                 return;
             }
             if self.settings
@@ -728,6 +733,11 @@ impl Voir {
             Action::Delete => {
                 if let Some(doc) = &self.doc {
                     self.delete = Some(Deletion::Confirm(doc.path.clone()));
+                }
+            }
+            Action::Rename => {
+                if let Some(doc) = &self.doc {
+                    self.rename = Some(rename::Dialog::new(doc.path.clone()));
                 }
             }
             Action::Previous => self.navigate(-1, ctx),
@@ -902,6 +912,7 @@ impl Voir {
             || self.pending.is_some()
             || self.export_target.is_some()
             || self.delete.is_some()
+            || self.rename.is_some()
             || self.export
             || self.resize
             || self.settings
@@ -1814,6 +1825,7 @@ impl Voir {
             }
         }
         self.deletion_prompt(ctx);
+        self.rename_prompt(ctx);
         if self.export_target.is_some() {
             egui::Modal::new(egui::Id::new("overwrite")).show(ctx, |ui| {
                 ui.heading("Replace existing file?");
@@ -1830,6 +1842,51 @@ impl Voir {
                 });
             });
         }
+    }
+
+    /// Shows the Rename dialog and renames the open file when it is confirmed.
+    fn rename_prompt(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.rename else {
+            return;
+        };
+        let to = match dialog.show(ctx) {
+            rename::Outcome::Open => return,
+            rename::Outcome::Cancel => {
+                self.rename = None;
+                return;
+            }
+            rename::Outcome::Rename(to) => to,
+        };
+        let from = dialog.path().to_path_buf();
+        match rename::rename_no_clobber(&from, &to) {
+            Ok(()) => {
+                self.rename = None;
+                self.renamed(&from, to);
+            }
+            Err(e) => dialog.fail(format!("Could not rename: {e}")),
+        }
+    }
+
+    /// Points the open document, the selection and the folder list at the file's new name.
+    fn renamed(&mut self, from: &Path, to: PathBuf) {
+        if let Some(doc) = self.doc.as_mut().filter(|doc| doc.path == from) {
+            doc.path = to.clone();
+        }
+
+        if self.selected.as_deref() == Some(from) {
+            self.selected = Some(to.clone());
+        }
+
+        if let Ok(index) = self.files.binary_search_by(|p| p.as_path().cmp(from)) {
+            self.files.remove(index);
+            let at = self.files.binary_search(&to).unwrap_or_else(|gap| gap);
+            self.files.insert(at, to.clone());
+        }
+
+        self.status = format!(
+            "Renamed to {}",
+            to.file_name().unwrap_or_default().to_string_lossy()
+        );
     }
 
     /// Asks before deleting; Enter confirms, Escape cancels through [`Action::Close`].
@@ -2475,4 +2532,26 @@ fn scroll_menu(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .max_height(room)
         .show(ui, add_contents);
+}
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn f2_maps_to_rename_and_opens_the_dialog() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::F2,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut found = None;
+        let _ = ctx.run_ui(raw, |ui| {
+            found = shortcuts::pressed(ui.ctx(), &shortcuts::defaults());
+        });
+        assert_eq!(found, Some(Action::Rename));
+    }
 }
