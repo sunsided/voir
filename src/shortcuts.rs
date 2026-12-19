@@ -15,6 +15,8 @@ pub enum Action {
     Adjust,
     /// Open the Curves dialog.
     Curves,
+    /// Stretch the tonal range over the full scale, as one edit.
+    AutoContrast,
     /// Show or hide the Palette page for indexed images.
     Palette,
     FlipH,
@@ -89,6 +91,7 @@ impl Action {
             Self::Invert => "Invert colors",
             Self::Adjust => "Brightness / contrast…",
             Self::Curves => "Curves…",
+            Self::AutoContrast => "Auto contrast",
             Self::Palette => "Palette and display…",
             Self::FlipH => "Flip horizontally",
             Self::FlipV => "Flip vertically",
@@ -243,6 +246,7 @@ pub fn defaults() -> Vec<Binding> {
         (Invert, Key::I, true, true),
         (Adjust, Key::B, true, false),
         (Curves, Key::K, true, false),
+        (AutoContrast, Key::L, true, true),
         (Palette, Key::P, true, false),
     ]
     .into_iter()
@@ -309,6 +313,7 @@ pub const MENUS: &[(&str, Key, &[Entry])] = &[
             Entry::Item(Action::Invert),
             Entry::Item(Action::Adjust),
             Entry::Item(Action::Curves),
+            Entry::Item(Action::AutoContrast),
         ],
     ),
     (
