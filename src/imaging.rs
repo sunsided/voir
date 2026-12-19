@@ -57,6 +57,76 @@ pub struct Loaded {
     pub indexed: Option<Arc<crate::retro::Indexed>>,
 }
 
+/// The frames of an animated image, each the whole canvas with earlier frames composited.
+pub struct Animation {
+    pub frames: Vec<image::Frame>,
+    /// Whether any frame has a transparent pixel.
+    pub has_alpha: bool,
+}
+
+/// Decodes every frame of an animated GIF, WebP or PNG; `None` for any other image, or once
+/// `wanted` turns false, which it is asked between frames.
+///
+/// # Errors
+///
+/// Returns a message when a frame does not decode, or when the frames together would take more
+/// memory than one image may.
+// shortcut: frames ignore EXIF orientation, which animated WebPs practically never carry; apply it per frame if one does.
+pub fn animation(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Option<Animation>, String> {
+    use image::{
+        AnimationDecoder, ImageFormat,
+        codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
+    };
+    let error = |e: image::ImageError| e.to_string();
+    let reader = ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let format = reader.format();
+    let reader = reader.into_inner();
+    let frames = match format {
+        Some(ImageFormat::Gif) => GifDecoder::new(reader).map_err(error)?.into_frames(),
+        Some(ImageFormat::WebP) => {
+            let decoder = WebPDecoder::new(reader).map_err(error)?;
+            if !decoder.has_animation() {
+                return Ok(None);
+            }
+            decoder.into_frames()
+        }
+        Some(ImageFormat::Png) => {
+            let decoder = PngDecoder::new(reader).map_err(error)?;
+            if !decoder.is_apng().map_err(error)? {
+                return Ok(None);
+            }
+            decoder.apng().map_err(error)?.into_frames()
+        }
+        _ => return Ok(None),
+    };
+    let mut budget = MAX_PIXELS * 8;
+    let mut collected = Vec::new();
+    for frame in frames {
+        if !wanted() {
+            return Ok(None);
+        }
+        let frame = frame.map_err(error)?;
+        let (w, h) = frame.buffer().dimensions();
+        budget = budget
+            .checked_sub(u64::from(w) * u64::from(h) * 4)
+            .ok_or("The animation is too large to play")?;
+        collected.push(frame);
+    }
+    if collected.len() < 2 {
+        return Ok(None);
+    }
+    let has_alpha = collected
+        .iter()
+        .any(|f| f.buffer().pixels().any(|p| p[3] != 255));
+    Ok(Some(Animation {
+        frames: collected,
+        has_alpha,
+    }))
+}
+
 fn from_decoder(
     mut decoder: impl ImageDecoder,
     format: &str,
@@ -628,6 +698,31 @@ pub(crate) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animated_gifs_keep_every_frame_until_unwanted_and_stills_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blink.gif");
+        let frames = [[255, 0, 0, 255], [0, 0, 0, 0]].map(|color| {
+            image::Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba(color)),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(50, 1),
+            )
+        });
+        image::codecs::gif::GifEncoder::new(File::create(&path).unwrap())
+            .encode_frames(frames)
+            .unwrap();
+        let frames = animation(&path, &|| true).unwrap().unwrap();
+        assert_eq!(frames.frames.len(), 2);
+        assert!(frames.has_alpha);
+        assert!(animation(&path, &|| false).unwrap().is_none());
+
+        let still = dir.path().join("still.png");
+        RgbaImage::new(2, 2).save(&still).unwrap();
+        assert!(animation(&still, &|| true).unwrap().is_none());
+    }
 
     /// `pixels` encoded as `format` with `optimize` on or off.
     fn encoded(pixels: &Pixels, format: ExportFormat, optimize: bool) -> Vec<u8> {

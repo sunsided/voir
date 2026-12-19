@@ -48,6 +48,8 @@ impl<T> Latest<T> {
 pub enum Event {
     Preview(u64, eframe::egui::ColorImage),
     Loaded(u64, PathBuf, Result<Loaded, String>),
+    /// Every frame of the image a [`Event::Loaded`] with the same id brought, if it is animated.
+    Animation(u64, Result<Arc<imaging::Animation>, String>),
     Catalog(u64, Result<Vec<PathBuf>, String>),
     Edited(u64, Result<Arc<Pixels>, String>),
     Saved(u64, u64, PathBuf, Result<(), String>),
@@ -135,11 +137,25 @@ impl Backend {
                             }
                         };
                         let result = guarded(|| registry.load_with_preview(&path, Some(&preview)));
+                        let still = result.is_ok();
                         if latest.load(Ordering::Relaxed) == id {
-                            if tx.send(Event::Loaded(id, path, result)).is_err() {
+                            if tx.send(Event::Loaded(id, path.clone(), result)).is_err() {
                                 break;
                             }
                             wake();
+                        }
+                        // The still image shows first; frames follow while it is still wanted.
+                        let wanted = || latest.load(Ordering::Relaxed) == id;
+                        if still && wanted() {
+                            let frames = guarded(|| imaging::animation(&path, &wanted));
+                            if let Some(frames) = frames.transpose()
+                                && wanted()
+                            {
+                                if tx.send(Event::Animation(id, frames.map(Arc::new))).is_err() {
+                                    break;
+                                }
+                                wake();
+                            }
                         }
                     }
                 })

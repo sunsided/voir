@@ -150,6 +150,27 @@ fn grid_lines(zoom: f32, index: i64) -> Option<Color32> {
     }
 }
 
+/// Fills `visible` with the restrained checkerboard drawn behind transparent pixels.
+pub(super) fn checkerboard(painter: &egui::Painter, visible: Rect) {
+    painter.rect_filled(visible, 0, Color32::from_gray(37));
+    let cell = 16.0;
+    for y in 0..(visible.height() / cell).ceil() as i32 {
+        for x in 0..(visible.width() / cell).ceil() as i32 {
+            if (x + y) % 2 == 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        visible.min + Vec2::new(x as f32 * cell, y as f32 * cell),
+                        Vec2::splat(cell),
+                    )
+                    .intersect(visible),
+                    0,
+                    Color32::from_gray(43),
+                );
+            }
+        }
+    }
+}
+
 /// Draws one-physical-pixel lines on the pixel boundaries of `image` that lie within `clip`, at
 /// `zoom` points per image pixel. Nothing is drawn below [`TENS_FROM`].
 pub(super) fn pixel_grid(painter: &egui::Painter, image: Rect, clip: Rect, zoom: f32, ppp: f32) {
