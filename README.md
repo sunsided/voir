@@ -76,7 +76,7 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+, | Rebind shortcuts (persisted between launches) |
 | Escape | Dismiss active tool/window, otherwise close; protect unsaved edits |
 
-The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. The View menu remembers the minimap, checkerboard and window transparency settings. Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
+The minimap appears in the lower right when part of the image is outside the canvas. Click or drag in the minimap to recenter the view. Images fit the window edge to edge, and a new window takes the image's aspect ratio; turn off **View → Seamless fit** to keep a margin around them instead. The View menu remembers the seamless fit, minimap, checkerboard and window transparency settings. Turn on window transparency and turn off the checkerboard to see the desktop through transparent pixels. These settings affect display only.
 
 Drag down from the top ruler for a horizontal guide or right from the left ruler for a vertical guide. Drag a guide to reposition it or return it to a ruler to remove it. Guides follow the image as you zoom and pan. They stay with the current image when you hide the rulers and never appear in exports.
 
