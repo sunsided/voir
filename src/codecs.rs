@@ -54,7 +54,7 @@ macro_rules! retro {
 }
 pub const BUILTINS: &[Codec] = &[
     standard!("PNG", ["png"], Png, false, true),
-    standard!("JPEG", ["jpg", "jpeg", "jpe"], Jpeg, true, false),
+    standard!("JPEG", ["jpg", "jpeg", "jpe"], Jpeg, true, true),
     standard!("WebP", ["webp"], Webp, false, false),
     Codec {
         name: "AVIF",

@@ -498,6 +498,33 @@ pub fn save(
     Ok(())
 }
 
+/// Encodes `rgb` as a baseline JPEG with Huffman tables fitted to the image, about 5 % smaller
+/// than the default encoder at the same quality.
+///
+/// Progressive encoding is left off: with this encoder it made photos larger, not smaller.
+/// Decoding these files needs zune-jpeg 0.5.16 or later, which reads the non-interleaved scans
+/// the encoder writes for them; the round-trip test guards that.
+fn optimized_jpeg(
+    out: &mut dyn std::io::Write,
+    rgb: &image::RgbImage,
+    quality: u8,
+) -> Result<(), String> {
+    let too_large = || {
+        format!(
+            "JPEG allows at most 65535 × 65535 pixels, not {} × {}",
+            rgb.width(),
+            rgb.height()
+        )
+    };
+    let width = u16::try_from(rgb.width()).map_err(|_| too_large())?;
+    let height = u16::try_from(rgb.height()).map_err(|_| too_large())?;
+    let mut encoder = jpeg_encoder::Encoder::new(out, quality);
+    encoder.set_optimized_huffman_tables(true);
+    encoder
+        .encode(rgb.as_raw(), width, height, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())
+}
+
 /// How long [`optimized_png`] tries for a smaller PNG. A 24 MP photo needs about 9 s on 4 cores.
 const PNG_OPTIMIZE_TIME: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -542,9 +569,13 @@ pub(crate) fn encode(
                     ((u32::from(src[c]) * a + 255 * (255 - a) + 127) / 255) as u8
                 }));
             }
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality)
-                .encode_image(&rgb)
-                .map_err(|e| e.to_string())?;
+            if optimize {
+                optimized_jpeg(&mut *out, &rgb, quality)?;
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality)
+                    .encode_image(&rgb)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         ExportFormat::Png if optimize => {
             out.write_all(&optimized_png(img)?)
@@ -623,6 +654,31 @@ mod tests {
         );
         let decoded = image::load_from_memory(&small).unwrap().to_rgba8();
         assert_eq!(decoded, img);
+    }
+
+    #[test]
+    fn optimized_jpeg_decodes_right_and_is_smaller() {
+        // This gradient is encoded with non-interleaved 4:2:0 scans, which zune-jpeg before
+        // 0.5.16 decoded with a green tint.
+        let img = RgbaImage::from_fn(128, 96, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 2) as u8, ((x + y) % 256) as u8, 255])
+        });
+        let pixels = Pixels::new(img.clone());
+        let plain = encoded(&pixels, ExportFormat::Jpeg, false);
+        let small = encoded(&pixels, ExportFormat::Jpeg, true);
+        assert!(
+            small.len() < plain.len(),
+            "{} >= {}",
+            small.len(),
+            plain.len()
+        );
+        let decoded = image::load_from_memory(&small).unwrap().to_rgb8();
+        for (x, y) in [(0, 0), (100, 50), (127, 95)] {
+            let [r, g, b, _] = img.get_pixel(x, y).0;
+            let got = decoded.get_pixel(x, y).0;
+            let close = got.iter().zip([r, g, b]).all(|(a, b)| a.abs_diff(b) <= 8);
+            assert!(close, "({x}, {y}): {got:?}, want {:?}", [r, g, b]);
+        }
     }
 
     #[test]

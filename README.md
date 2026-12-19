@@ -136,6 +136,7 @@ If the source has valid EXIF GPS coordinates, Overview marks them on an offline 
 - The pyramid uses 512×512 tiles internally with one-pixel gutters and a 128 MiB texture budget. The worker averages premultiplied colors for smaller levels and preserves original pixels at native size. At most four tiles await upload and at most four are uploaded per UI frame. Very large viewports use a coarser level to stay within budget.
 - The full decoded image stays in CPU RAM. Images and resize outputs are limited to 128 megapixels. AVIF, RAW, INSP, PSD and PSB have a 256 MiB encoded input limit. No folder-wide image cache or prefetching.
 - PNG exports with **Smaller file** checked run through [oxipng](https://crates.io/crates/oxipng): it drops an unused alpha channel, uses grayscale or a palette where that loses nothing, picks the best row filters and compresses with libdeflate, for at most 15 seconds. The pixels stay identical; files are often several times smaller than a plain PNG, and large images take seconds instead of milliseconds.
+- JPEG exports with **Smaller file** checked use [jpeg-encoder](https://crates.io/crates/jpeg-encoder) with Huffman tables fitted to the image: about 5 % smaller at the same quality setting.
 - Exports encode beside the destination, flush and sync before replacement. Errors leave the existing destination intact. Existing files require explicit confirmation.
 
 ## Formats and extension seam
