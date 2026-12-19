@@ -2,7 +2,7 @@
 //!
 //! A [`Curves`] set is edited by the user and compiled into a [`Mapping`], which is what touches
 //! pixels. sRGB and linear RGB work per channel, so they compile to one 256-entry table per
-//! channel; Oklab mixes channels and is computed per pixel. Alpha is never changed.
+//! channel; Oklab, HSL and HSV mix channels and are computed per pixel. Alpha is never changed.
 //!
 //! ```mermaid
 //! flowchart LR
@@ -12,7 +12,7 @@
 //! ```
 
 use image::RgbaImage;
-use palette::{FromColor, LinSrgb, Oklab};
+use palette::{FromColor, Hsl, Hsv, LinSrgb, Oklab, Srgb};
 use rayon::prelude::*;
 
 /// Smallest horizontal distance between two points of a curve, in input units (0 to 1).
@@ -20,8 +20,9 @@ const MIN_GAP: f32 = 0.01;
 /// Oklab's `a` and `b` are mapped from `-AB_RANGE / 2 ..= AB_RANGE / 2` onto a curve's 0 to 1.
 /// The sRGB gamut stays well inside: `a` spans about -0.23 to 0.28, `b` about -0.31 to 0.20.
 const AB_RANGE: f32 = 0.8;
-/// Samples per Oklab channel table; values between samples are interpolated linearly.
-const OKLAB_SAMPLES: usize = 1024;
+/// Samples per channel table of a space that mixes channels; values between samples are
+/// interpolated linearly.
+const SAMPLES: usize = 1024;
 /// Histograms read at most this many pixels, spread evenly over the image.
 const HISTOGRAM_SAMPLES: usize = 1 << 20;
 
@@ -36,11 +37,15 @@ pub enum Space {
     /// Oklab: perceptual lightness `L` with the color axes `a` (green to red) and `b`
     /// (blue to yellow), so a curve on `L` changes brightness without shifting hues.
     Oklab,
+    /// Hue, saturation and lightness of the gamma-encoded sRGB values.
+    Hsl,
+    /// Hue, saturation and value of the gamma-encoded sRGB values.
+    Hsv,
 }
 
 impl Space {
     /// Every space, in menu order.
-    pub const ALL: [Self; 3] = [Self::Srgb, Self::Linear, Self::Oklab];
+    pub const ALL: [Self; 5] = [Self::Srgb, Self::Linear, Self::Oklab, Self::Hsl, Self::Hsv];
 
     /// The name shown in the interface.
     pub fn label(self) -> &'static str {
@@ -48,6 +53,8 @@ impl Space {
             Self::Srgb => "sRGB",
             Self::Linear => "Linear RGB",
             Self::Oklab => "Oklab",
+            Self::Hsl => "HSL",
+            Self::Hsv => "HSV",
         }
     }
 
@@ -56,6 +63,8 @@ impl Space {
         match self {
             Self::Srgb | Self::Linear => ["Red", "Green", "Blue"],
             Self::Oklab => ["Lightness", "Green–red", "Blue–yellow"],
+            Self::Hsl => ["Hue", "Saturation", "Lightness"],
+            Self::Hsv => ["Hue", "Saturation", "Value"],
         }
     }
 
@@ -63,16 +72,126 @@ impl Space {
     pub fn master_label(self) -> &'static str {
         match self {
             Self::Srgb | Self::Linear => "RGB",
-            Self::Oklab => "Master",
+            Self::Oklab | Self::Hsl | Self::Hsv => "Master",
+        }
+    }
+
+    /// The channel the master curve acts on, or `None` where it acts on all three (RGB spaces).
+    pub fn master_channel(self) -> Option<usize> {
+        match self {
+            Self::Srgb | Self::Linear => None,
+            Self::Oklab => Some(0),
+            Self::Hsl | Self::Hsv => Some(2),
+        }
+    }
+
+    /// The channel values of an 8-bit sRGB pixel in this space, each on a curve's 0 to 1 scale.
+    ///
+    /// Hues run from 0 (red) once around to 1; Oklab `a` and `b` are centered on 0.5.
+    pub fn units(self, [r, g, b]: [u8; 3]) -> [f32; 3] {
+        match self {
+            Self::Srgb => [r, g, b].map(|v| f32::from(v) / 255.0),
+            Self::Linear => [r, g, b].map(decode_srgb),
+            Self::Oklab => {
+                let lab = oklab([r, g, b]);
+                [lab.l, to_unit(lab.a), to_unit(lab.b)]
+            }
+            Self::Hsl => {
+                let hsl = Hsl::from_color(srgb([r, g, b]));
+                [
+                    hue_unit(hsl.hue.into_positive_degrees()),
+                    hsl.saturation,
+                    hsl.lightness,
+                ]
+            }
+            Self::Hsv => {
+                let hsv = Hsv::from_color(srgb([r, g, b]));
+                [
+                    hue_unit(hsv.hue.into_positive_degrees()),
+                    hsv.saturation,
+                    hsv.value,
+                ]
+            }
+        }
+    }
+
+    /// The 8-bit sRGB pixel for channel values on the 0 to 1 scale, clamped to the gamut; the
+    /// inverse of [`Self::units`].
+    pub fn rgb(self, [x, y, z]: [f32; 3]) -> [u8; 3] {
+        match self {
+            Self::Srgb => [x, y, z].map(to_u8),
+            Self::Linear => [x, y, z].map(encode_srgb),
+            Self::Oklab => {
+                let rgb = LinSrgb::from_color(Oklab::new(x, from_unit(y), from_unit(z)));
+                [rgb.red, rgb.green, rgb.blue].map(encode_srgb)
+            }
+            Self::Hsl => {
+                let rgb = Srgb::from_color(Hsl::new_srgb(x * 360.0, y, z));
+                [rgb.red, rgb.green, rgb.blue].map(to_u8)
+            }
+            Self::Hsv => {
+                let rgb = Srgb::from_color(Hsv::new_srgb(x * 360.0, y, z));
+                [rgb.red, rgb.green, rgb.blue].map(to_u8)
+            }
         }
     }
 }
 
+/// Oklab chroma and hue of an 8-bit sRGB pixel, on a 0 to 1 scale each.
+///
+/// Chroma 1 is half of [`AB_RANGE`], beyond anything in the sRGB gamut; hue runs from 0 (the
+/// `+a` axis, pinkish red) once around to 1. Gray pixels, whose hue would only be rounding
+/// noise, have chroma and hue 0.
+pub fn oklch_units(rgb: [u8; 3]) -> [f32; 2] {
+    /// Below this Oklab chroma a pixel counts as gray; its hue would only be rounding noise.
+    const GRAY: f32 = 0.002;
+    let lab = oklab(rgb);
+    let chroma = lab.a.hypot(lab.b);
+    if chroma < GRAY {
+        return [0.0, 0.0];
+    }
+
+    [
+        (chroma / (AB_RANGE / 2.0)).min(1.0),
+        hue_unit(lab.b.atan2(lab.a).to_degrees()),
+    ]
+}
+
+/// The 8-bit sRGB color of Oklab hue `hue` (0 to 1) at a fixed, clearly colored lightness and
+/// chroma, for showing a hue channel in color.
+pub fn oklch_swatch(hue: f32) -> [u8; 3] {
+    const LIGHTNESS: f32 = 0.75;
+    const CHROMA: f32 = 0.12;
+    let angle = hue * std::f32::consts::TAU;
+
+    Space::Oklab.rgb([
+        LIGHTNESS,
+        to_unit(CHROMA * angle.cos()),
+        to_unit(CHROMA * angle.sin()),
+    ])
+}
+
+/// Oklab coordinates of an 8-bit sRGB pixel.
+fn oklab([r, g, b]: [u8; 3]) -> Oklab {
+    Oklab::from_color(LinSrgb::new(decode_srgb(r), decode_srgb(g), decode_srgb(b)))
+}
+
+/// An 8-bit sRGB pixel as floating-point sRGB.
+fn srgb([r, g, b]: [u8; 3]) -> Srgb {
+    Srgb::new(r, g, b).into_format()
+}
+
+/// A hue in degrees on the 0 to 1 scale.
+fn hue_unit(degrees: f32) -> f32 {
+    (degrees / 360.0).rem_euclid(1.0)
+}
+
 /// A monotone tone curve through control points on the unit square.
 ///
-/// Points are sorted by `x`, at least [`MIN_GAP`] apart, and the first and last points sit at
-/// `x = 0` and `x = 1`. Between points the curve is a monotone cubic (Fritsch–Carlson), so it
-/// never overshoots the points it passes through.
+/// Points are sorted by `x` and at least [`MIN_GAP`] apart. The first and last points are the
+/// black and white levels: inputs below the first point's `x` map to its `y`, inputs above the
+/// last point's `x` to its `y`. Between points the curve is a monotone cubic (Fritsch–Carlson),
+/// so it never overshoots the points it passes through.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     /// The control points as `[x, y]`, both in 0 to 1. Never fewer than two.
@@ -95,15 +214,42 @@ impl Curve {
 
     /// Whether the curve maps every input to itself.
     pub fn is_identity(&self) -> bool {
-        self.points.iter().all(|[x, y]| (x - y).abs() < 1e-6)
+        let ends = [self.points[0], self.points[self.points.len() - 1]];
+        ends[0][0] == 0.0
+            && ends[1][0] == 1.0
+            && self.points.iter().all(|[x, y]| (x - y).abs() < 1e-6)
     }
 
-    /// Adds a point, unless it lies within [`MIN_GAP`] of an existing one.
+    /// A straight curve from `[black, 0]` to `[white, 1]`: inputs up to `black` become 0,
+    /// inputs from `white` on become 1, and the range between is stretched over 0 to 1.
+    ///
+    /// # Panics
+    ///
+    /// If `black` is not at least [`MIN_GAP`] below `white`, or either lies outside 0 to 1.
+    pub fn levels(black: f32, white: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&black)
+                && (0.0..=1.0).contains(&white)
+                && white - black >= MIN_GAP,
+            "levels {black} and {white} must be ordered within 0 to 1"
+        );
+
+        Self {
+            points: vec![[black, 0.0], [white, 1.0]],
+        }
+    }
+
+    /// Adds a point between the end points, unless it lies within [`MIN_GAP`] of an existing
+    /// one.
     ///
     /// Returns the index of the new point.
     pub fn insert(&mut self, [x, y]: [f32; 2]) -> Option<usize> {
         let x = x.clamp(0.0, 1.0);
         let index = self.points.partition_point(|p| p[0] < x);
+        if index == 0 || index == self.points.len() {
+            return None;
+        }
+
         let too_close = |i: usize| {
             self.points
                 .get(i)
@@ -119,17 +265,18 @@ impl Curve {
 
     /// Moves point `index` to `[x, y]`, keeping it between its neighbors.
     ///
-    /// The end points only move vertically.
+    /// Moving an end point sideways sets the black or white input level.
     pub fn move_point(&mut self, index: usize, [x, y]: [f32; 2]) {
         let last = self.points.len() - 1;
-        let x = match index {
-            0 => 0.0,
-            i if i == last => 1.0,
-            i => x.clamp(
-                self.points[i - 1][0] + MIN_GAP,
-                self.points[i + 1][0] - MIN_GAP,
-            ),
+        let lowest = index
+            .checked_sub(1)
+            .map_or(0.0, |i| self.points[i][0] + MIN_GAP);
+        let highest = if index == last {
+            1.0
+        } else {
+            self.points[index + 1][0] - MIN_GAP
         };
+        let x = x.clamp(lowest, highest);
         self.points[index] = [x, y.clamp(0.0, 1.0)];
     }
 
@@ -140,10 +287,11 @@ impl Curve {
         }
     }
 
-    /// The curve's value at `x`, clamped to 0 to 1.
+    /// The curve's value at `x`, clamped to 0 to 1. Inputs beyond the end points take the end
+    /// points' values.
     pub fn eval(&self, x: f32) -> f32 {
         let points = &self.points;
-        let x = x.clamp(0.0, 1.0);
+        let x = x.clamp(points[0][0], points[points.len() - 1][0]);
         let i = points
             .partition_point(|p| p[0] <= x)
             .saturating_sub(1)
@@ -190,7 +338,8 @@ impl Curve {
 pub struct Curves {
     /// The space the curves operate in.
     pub space: Space,
-    /// In RGB spaces applied to every channel after its own curve; in Oklab applied to lightness.
+    /// In RGB spaces applied to every channel after its own curve; elsewhere applied to the
+    /// channel [`Space::master_channel`] names (lightness or value).
     pub master: Curve,
     /// One curve per channel of [`Self::space`], in [`Space::channels`] order.
     pub channels: [Curve; 3],
@@ -223,21 +372,79 @@ impl Curves {
                     std::array::from_fn(|k| encode_srgb(through(channel, decode_srgb(k as u8))))
                 })))
             }
-            Space::Oklab => {
-                let sample = |f: &dyn Fn(f32) -> f32| -> Box<[f32]> {
-                    (0..OKLAB_SAMPLES)
-                        .map(|i| f(i as f32 / (OKLAB_SAMPLES - 1) as f32))
+            space @ (Space::Oklab | Space::Hsl | Space::Hsv) => {
+                let master = space.master_channel();
+                let tables = std::array::from_fn(|index| {
+                    let channel = &self.channels[index];
+                    (0..SAMPLES)
+                        .map(|i| {
+                            let x = i as f32 / (SAMPLES - 1) as f32;
+                            if master == Some(index) {
+                                through(channel, x)
+                            } else {
+                                channel.eval(x)
+                            }
+                        })
                         .collect()
-                };
-                let [l, a, b] = &self.channels;
-                Mapping::Oklab(Box::new([
-                    sample(&|x| through(l, x)),
-                    sample(&|x| a.eval(x)),
-                    sample(&|x| b.eval(x)),
-                ]))
+                });
+                Mapping::Sampled(space, Box::new(tables))
             }
         }
     }
+}
+
+impl Curves {
+    /// Share of the pixels [`Self::auto`] lets clip to black and to white, each.
+    pub const AUTO_CLIP: f32 = 0.001;
+
+    /// Curves in `space` that stretch the image's tonal range over the full scale, from
+    /// `histogram` (as [`histogram`] counts it in `space`).
+    ///
+    /// The darkest and the brightest [`Self::AUTO_CLIP`] of the pixels clip; the rest is spread
+    /// evenly. Only tone changes: in RGB spaces all channels get the same master curve, so
+    /// colors keep their balance, and elsewhere the master curve acts on lightness or value.
+    /// Returns identity curves when the image already spans the scale or is a single tone.
+    pub fn auto(space: Space, histogram: &[[u32; 256]; 3]) -> Self {
+        let bins: [u64; 256] = match space.master_channel() {
+            Some(channel) => histogram[channel].map(u64::from),
+            None => std::array::from_fn(|i| histogram.iter().map(|c| u64::from(c[i])).sum()),
+        };
+        let total: u64 = bins.iter().sum();
+        let clip = (total as f32 * Self::AUTO_CLIP) as u64;
+        let master = match (
+            past_clip(&bins, clip, 0..256),
+            past_clip(&bins, clip, (0..256).rev()),
+        ) {
+            (Some(black), Some(white)) if white > black => {
+                let [black, white] = [black, white].map(|bin| bin as f32 / 255.0);
+                if black == 0.0 && white == 1.0 {
+                    Curve::default()
+                } else {
+                    Curve::levels(black, white.max(black + MIN_GAP))
+                }
+            }
+            _ => Curve::default(),
+        };
+
+        Self {
+            space,
+            master,
+            ..Self::default()
+        }
+    }
+}
+
+/// The first bin, in `order`, by which more than `clip` pixels have been counted.
+fn past_clip(bins: &[u64; 256], clip: u64, order: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut seen = 0;
+    for i in order {
+        seen += bins[i];
+        if seen > clip {
+            return Some(i);
+        }
+    }
+
+    None
 }
 
 /// A compiled curve set, ready to apply to pixels.
@@ -247,8 +454,9 @@ pub enum Mapping {
     Identity,
     /// One output value per input value and RGB channel (boxed: 768 bytes).
     PerChannel(Box<[[u8; 256]; 3]>),
-    /// Sampled curves for Oklab `L`, `a` and `b`, each over the curve's 0 to 1 input.
-    Oklab(Box<[Box<[f32]>; 3]>),
+    /// Sampled curves for the three channels of a space that mixes channels (Oklab, HSL or
+    /// HSV), each over the curve's 0 to 1 input.
+    Sampled(Space, Box<[Box<[f32]>; 3]>),
 }
 
 impl Mapping {
@@ -262,23 +470,12 @@ impl Mapping {
                 tables[2][usize::from(b)],
                 a,
             ],
-            Self::Oklab(tables) => {
-                let lab =
-                    Oklab::from_color(LinSrgb::new(decode_srgb(r), decode_srgb(g), decode_srgb(b)));
-                let [tl, ta, tb] = tables.as_ref();
-                let lab = Oklab::new(
-                    lookup(tl, lab.l),
-                    from_unit(lookup(ta, to_unit(lab.a))),
-                    from_unit(lookup(tb, to_unit(lab.b))),
-                );
-                let rgb = LinSrgb::from_color(lab);
+            Self::Sampled(space, tables) => {
+                let units = space.units([r, g, b]);
+                let mapped = std::array::from_fn(|i| lookup(&tables[i], units[i]));
+                let [r, g, b] = space.rgb(mapped);
 
-                [
-                    encode_srgb(rgb.red),
-                    encode_srgb(rgb.green),
-                    encode_srgb(rgb.blue),
-                    a,
-                ]
+                [r, g, b, a]
             }
         }
     }
@@ -312,16 +509,7 @@ pub fn histogram(image: &RgbaImage, space: Space) -> [[u32; 256]; 3] {
             continue;
         }
 
-        let values = match space {
-            Space::Srgb => [r, g, b].map(|v| f32::from(v) / 255.0),
-            Space::Linear => [r, g, b].map(decode_srgb),
-            Space::Oklab => {
-                let lab =
-                    Oklab::from_color(LinSrgb::new(decode_srgb(r), decode_srgb(g), decode_srgb(b)));
-                [lab.l, to_unit(lab.a), to_unit(lab.b)]
-            }
-        };
-        for (channel, value) in bins.iter_mut().zip(values) {
+        for (channel, value) in bins.iter_mut().zip(space.units([r, g, b])) {
             channel[bin(value)] += 1;
         }
     }
@@ -352,7 +540,7 @@ fn encode_srgb(linear: f32) -> u8 {
 }
 
 /// Rounds a 0 to 1 value to 8 bits.
-fn to_u8(value: f32) -> u8 {
+pub fn to_u8(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
@@ -422,16 +610,50 @@ mod tests {
     }
 
     #[test]
-    fn oklab_round_trip_is_within_one_step() {
+    fn mixing_spaces_round_trip_within_one_step() {
         let image = color_cube();
-        let built = Curves {
-            space: Space::Oklab,
-            ..Curves::default()
+        for space in [Space::Oklab, Space::Hsl, Space::Hsv] {
+            let built = Curves {
+                space,
+                ..Curves::default()
+            }
+            .build();
+            let out = built.apply(&image);
+            for (a, b) in image.as_raw().iter().zip(out.as_raw()) {
+                assert!(a.abs_diff(*b) <= 1, "{space:?}: {a} became {b}");
+            }
         }
-        .build();
-        let out = built.apply(&image);
-        for (a, b) in image.as_raw().iter().zip(out.as_raw()) {
-            assert!(a.abs_diff(*b) <= 1, "{a} became {b}");
+    }
+
+    #[test]
+    fn a_hue_curve_rotates_hues_and_keeps_grays() {
+        let mut curves = Curves {
+            space: Space::Hsl,
+            ..Curves::default()
+        };
+        // Shift every hue by a third of the circle: red becomes green.
+        curves.channels[0] = curve(&[[0.0, 1.0 / 3.0], [2.0 / 3.0, 1.0], [1.0, 1.0]]);
+        let mapping = curves.compile();
+        assert_eq!(mapping.apply_pixel([255, 0, 0, 255]), [0, 255, 0, 255]);
+        assert_eq!(mapping.apply_pixel([90, 90, 90, 7]), [90, 90, 90, 7]);
+    }
+
+    #[test]
+    fn units_name_each_space_channel() {
+        let red = [255, 0, 0];
+        assert_eq!(Space::Hsl.units(red), [0.0, 1.0, 0.5]);
+        assert_eq!(Space::Hsv.units(red), [0.0, 1.0, 1.0]);
+        let [l, a, b] = Space::Oklab.units(red);
+        assert!(
+            l > 0.6 && a > 0.5 && b > 0.5,
+            "red is light, reddish and yellowish"
+        );
+        for level in [0, 1, 77, 128, 254, 255] {
+            let [chroma, hue] = oklch_units([level; 3]);
+            assert!(
+                chroma < 0.01 && hue == 0.0,
+                "gray {level} has no chroma and hue 0"
+            );
         }
     }
 
@@ -478,17 +700,76 @@ mod tests {
     }
 
     #[test]
-    fn editing_keeps_points_ordered_and_ends_fixed() {
+    fn editing_keeps_points_ordered_and_end_points_in_place() {
         let mut c = Curve::default();
         let i = c.insert([0.5, 0.7]).unwrap();
         assert_eq!(c.insert([0.505, 0.1]), None);
         c.move_point(i, [2.0, 2.0]);
         assert_eq!(c.points()[1], [1.0 - MIN_GAP, 1.0]);
         c.move_point(0, [0.4, 0.2]);
-        assert_eq!(c.points()[0], [0.0, 0.2]);
+        assert_eq!(c.points()[0], [0.4, 0.2], "the black level moves sideways");
+        c.move_point(0, [1.5, 0.2]);
+        let neighbor = c.points()[1][0];
+        assert_eq!(
+            c.points()[0][0],
+            neighbor - MIN_GAP,
+            "but not past its neighbor"
+        );
         c.remove(0);
-        c.remove(1);
-        assert_eq!(c.points().len(), 2);
+        c.remove(2);
+        assert_eq!(c.points().len(), 3, "end points are never removed");
+        assert_eq!(
+            c.insert([0.1, 0.1]),
+            None,
+            "nothing is inserted outside the end points"
+        );
+    }
+
+    #[test]
+    fn end_points_set_levels_and_flatten_beyond() {
+        let c = Curve::levels(0.25, 0.75);
+        assert!(!c.is_identity());
+        assert_eq!(c.eval(0.0), 0.0);
+        assert_eq!(c.eval(0.25), 0.0);
+        assert!((c.eval(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(c.eval(0.9), 1.0);
+        assert!(Curve::levels(0.0, 1.0).is_identity());
+
+        // Only the black point moved: below it clips to black, above it stretches to white.
+        let black = Curve::levels(0.4, 1.0);
+        assert!(!black.is_identity());
+        assert_eq!(black.eval(0.2), 0.0);
+        assert!((black.eval(0.7) - 0.5).abs() < 1e-6);
+        assert_eq!(black.eval(1.0), 1.0);
+    }
+
+    #[test]
+    fn auto_stretches_the_used_range_and_keeps_full_ranges() {
+        // Values 64 to 191, evenly: auto maps 64 to black and 191 to white.
+        let image = RgbaImage::from_fn(128, 1, |x, _| {
+            let v = 64 + u8::try_from(x).unwrap();
+            image::Rgba([v, v, v, 255])
+        });
+        let curves = Curves::auto(Space::Srgb, &histogram(&image, Space::Srgb));
+        let mapping = curves.compile();
+        assert_eq!(mapping.apply_pixel([64, 64, 64, 255]), [0, 0, 0, 255]);
+        assert_eq!(
+            mapping.apply_pixel([191, 191, 191, 255]),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            curves.channels,
+            <[Curve; 3]>::default(),
+            "only the master curve changes"
+        );
+
+        let full = RgbaImage::from_fn(256, 1, |x, _| {
+            let v = u8::try_from(x).unwrap();
+            image::Rgba([v, v, v, 255])
+        });
+        assert!(Curves::auto(Space::Oklab, &histogram(&full, Space::Oklab)).is_identity());
+        let flat = RgbaImage::from_pixel(4, 4, image::Rgba([90, 90, 90, 255]));
+        assert!(Curves::auto(Space::Srgb, &histogram(&flat, Space::Srgb)).is_identity());
     }
 
     #[test]
