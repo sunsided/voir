@@ -6,6 +6,12 @@ use eframe::egui::{self, RichText};
 /// Height kept free below the crate list for the collapsed license row, in points.
 const LICENSE_ROW: f32 = 36.0;
 
+/// Width of the crate name column in the crate list, in points.
+const NAME_WIDTH: f32 = 200.0;
+
+/// Width of the version column in the crate list, in points.
+const VERSION_WIDTH: f32 = 110.0;
+
 /// voir's own license text.
 const LICENSE: &str = include_str!("../../LICENSE");
 
@@ -144,23 +150,35 @@ impl About {
                     || c.license.to_lowercase().contains(&filter)
             })
             .collect();
+        let row_height = ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()
             .id_salt("crates")
+            .auto_shrink([false, true])
             .max_height((ui.available_height() - LICENSE_ROW).clamp(60.0, 260.0))
-            .show(ui, |ui| {
-                egui::Grid::new("crates")
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for krate in &shown {
-                            ui.label(krate.name);
-                            ui.label(RichText::new(krate.version).small());
-                            ui.label(RichText::new(krate.license).small());
-                            ui.end_row();
-                        }
+            .show_rows(ui, row_height, shown.len(), |ui, rows| {
+                // Only the visible rows are laid out; fixed columns keep them aligned while scrolling.
+                for krate in &shown[rows] {
+                    ui.horizontal(|ui| {
+                        cell(ui, NAME_WIDTH, RichText::new(krate.name));
+                        cell(ui, VERSION_WIDTH, RichText::new(krate.version).small());
+                        ui.label(RichText::new(krate.license).small());
                     });
+                }
             });
     }
+}
+
+/// A left-aligned, single-line cell `width` points wide, truncating `text` that does not fit.
+fn cell(ui: &mut egui::Ui, width: f32, text: RichText) {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
 }
 
 /// Name, version, description, copyright and repository.
