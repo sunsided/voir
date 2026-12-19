@@ -135,7 +135,7 @@ jobs:
           tool: ${{ matrix.windows && format('cargo-auditable@{0}', env.CARGO_AUDITABLE_VERSION) || format('cargo-auditable@{0},cargo-deb@{1}', env.CARGO_AUDITABLE_VERSION, env.CARGO_DEB_VERSION) }}
       - name: Build (cargo auditable embeds the dependency tree)
         if: ${{ !matrix.musl }}
-        run: cargo auditable build --release --locked --target "$TARGET"
+        run: cargo auditable build --release --locked --features wayland-dnd --target "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
       - name: Fetch appimagetool and the AppImage runtime
@@ -165,7 +165,7 @@ jobs:
             rustup-init -y --profile minimal --default-toolchain stable --target "$TARGET"
             . "$HOME/.cargo/env"
             cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
-            RUSTFLAGS="-C target-feature=-crt-static" cargo auditable build --release --locked --target "$TARGET"
+            RUSTFLAGS="-C target-feature=-crt-static" cargo auditable build --release --locked --features wayland-dnd --target "$TARGET"
           '
         env:
           TARGET: ${{ matrix.target }}

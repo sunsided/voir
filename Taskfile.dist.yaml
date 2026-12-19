@@ -6,6 +6,28 @@ tasks:
       - task --list --sort=none
     silent: true
 
+  build:
+    desc: Build voir, with Wayland file drops (the wayland-dnd feature)
+    cmds:
+      - cargo build --locked --features wayland-dnd {{.CLI_ARGS}}
+
+  run:
+    desc: Run voir with Wayland file drops; pass arguments after --, e.g. task run -- photo.jpg
+    cmds:
+      - cargo run --locked --features wayland-dnd -- {{.CLI_ARGS}}
+
+  test:
+    desc: Run the tests, including the Wayland drop handling
+    cmds:
+      - cargo test --locked --features wayland-dnd {{.CLI_ARGS}}
+
+  lint:
+    desc: Check formatting and run clippy with and without wayland-dnd, as crates.io builds it
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --locked --all-targets --features wayland-dnd -- -D warnings
+      - cargo clippy --locked --all-targets -- -D warnings
+
   run:wine:
     desc: >-
       Download the Windows build from the latest successful release workflow run of this branch
