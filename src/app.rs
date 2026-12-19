@@ -1,3 +1,4 @@
+mod commands;
 mod curves;
 mod histogram;
 mod inspector;
@@ -155,7 +156,12 @@ pub struct Voir {
     quality: u8,
     optimize: bool,
     settings: bool,
-    capture: Option<Action>,
+    /// Index into `bindings` of the shortcut being recorded in the Keyboard shortcuts window.
+    capture: Option<usize>,
+    /// The open command palette.
+    commands: Option<commands::Palette>,
+    /// Actions run from the command palette, most recent first.
+    recent: Vec<Action>,
     bindings: Vec<Binding>,
     fullscreen: bool,
     menu: Option<Menu>,
@@ -201,20 +207,7 @@ impl Voir {
             s.text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
         });
-        // New releases can introduce actions without invalidating existing bindings.
-        for mut default in shortcuts::defaults() {
-            if !bindings.iter().any(|b| b.action == default.action) {
-                if bindings.iter().any(|b| {
-                    b.key == default.key
-                        && b.command == default.command
-                        && b.shift == default.shift
-                        && b.alt == default.alt
-                }) {
-                    default.key.clear();
-                }
-                bindings.push(default);
-            }
-        }
+        shortcuts::upgrade(&mut bindings);
         let repaint = ctx.clone();
         let mut app = Self {
             #[cfg(target_os = "linux")]
@@ -273,6 +266,8 @@ impl Voir {
             optimize: true,
             settings: false,
             capture: None,
+            commands: None,
+            recent: Vec::new(),
             bindings: bindings.clone(),
             fullscreen: false,
             menu: None,
@@ -505,6 +500,29 @@ impl Voir {
             }
         }
     }
+    /// Shows the open command palette and runs the action picked in it.
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        let Some(mut palette) = self.commands.take() else {
+            return;
+        };
+        let outcome = commands::show(
+            ctx,
+            &mut palette,
+            &self.recent,
+            &|action| self.view.menu_label(action),
+            &|action| self.shortcut(action),
+        );
+        match outcome {
+            commands::Outcome::Open => self.commands = Some(palette),
+            commands::Outcome::Close => {}
+            commands::Outcome::Run(action) => {
+                commands::remember(&mut self.recent, action);
+                if action != Action::Interface || !self.blocked() {
+                    self.action(action, ctx);
+                }
+            }
+        }
+    }
     /// Stretches the image's tonal range over the full scale as one edit, like Auto in Curves.
     fn auto_contrast(&mut self) {
         let Some(doc) = &self.doc else { return };
@@ -640,6 +658,13 @@ impl Voir {
                         self.metadata = false;
                     }
                 }
+            }
+            Action::CommandPalette => {
+                self.menu = None;
+                self.commands = match self.commands {
+                    Some(_) => None,
+                    None => Some(commands::Palette::new()),
+                };
             }
             Action::Curves if self.doc.is_some() => {
                 self.curves.get_or_insert_with(curves::Dialog::new);
@@ -1591,15 +1616,15 @@ impl Voir {
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
                                 .show(ui, |ui| {
-                                    for binding in &self.bindings {
+                                    for (index, binding) in self.bindings.iter().enumerate() {
                                         ui.label(binding.action.label());
-                                        let label = if self.capture == Some(binding.action) {
+                                        let label = if self.capture == Some(index) {
                                             "Press a shortcut…".into()
                                         } else {
                                             binding.text()
                                         };
                                         if ui.button(label).clicked() {
-                                            self.capture = Some(binding.action);
+                                            self.capture = Some(index);
                                         }
                                         ui.end_row();
                                     }
@@ -1822,8 +1847,10 @@ impl eframe::App for Voir {
                 self.action(action, &ctx);
             }
         }
-        let menu_handled = self.capture.is_none() && self.menu_input(&ctx);
-        if let Some(action) = self.capture
+        self.command_palette(&ctx);
+        let menu_handled =
+            self.capture.is_none() && self.commands.is_none() && self.menu_input(&ctx);
+        if let Some(index) = self.capture
             && self.pending.is_none()
         {
             if let Some((key, modifiers)) = ctx.input(|i| {
@@ -1843,11 +1870,12 @@ impl eframe::App for Voir {
             }) {
                 if key != egui::Key::Escape {
                     // Swap collisions so every action remains reachable.
-                    let old = self.bindings.iter().find(|b| b.action == action).cloned();
-                    if let Some(other) = self
+                    let old = self.bindings.get(index).cloned();
+                    if let Some((_, other)) = self
                         .bindings
                         .iter_mut()
-                        .find(|b| b.action != action && b.matches(key, modifiers))
+                        .enumerate()
+                        .find(|(i, b)| *i != index && b.matches(key, modifiers))
                         && let Some(old) = old
                     {
                         other.key = old.key;
@@ -1855,7 +1883,7 @@ impl eframe::App for Voir {
                         other.shift = old.shift;
                         other.alt = old.alt;
                     }
-                    if let Some(b) = self.bindings.iter_mut().find(|b| b.action == action) {
+                    if let Some(b) = self.bindings.get_mut(index) {
                         b.key = key.name().into();
                         b.command = modifiers.command;
                         b.shift = modifiers.shift;

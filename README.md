@@ -53,7 +53,8 @@ gh attestation verify voir_<version>-1_amd64.deb --repo sunsided/voir
 | Ctrl+L | Toggle pixel rulers and guides. Drag on the image to measure distance and angle. |
 | Ctrl+H | Histogram over the image, of the channel in view (RGB when all are shown) |
 | Ctrl+P | Palette page for indexed images (PCX, IFF, Stundenglas, Koala): palette, original pixel aspect, index view and palette cycling |
-| Ctrl+K | Curves: a master curve and one per channel, in sRGB, linear RGB, Oklab, HSL or HSV, over the image's histogram. Applying is one undo step. Drag the end points sideways to set the black and white levels; drag a point out of the graph to remove it. **Auto** stretches the tonal range. |
+| Ctrl+K, Ctrl+/ or Ctrl+Shift+P | Command palette: type to find any menu action by name, Enter to run it |
+| Ctrl+Shift+K | Curves: a master curve and one per channel, in sRGB, linear RGB, Oklab, HSL or HSV, over the image's histogram. Applying is one undo step. Drag the end points sideways to set the black and white levels; drag a point out of the graph to remove it. **Auto** stretches the tonal range. |
 | Ctrl+Shift+L | Auto contrast: stretch the tonal range over the full scale, clipping the darkest and brightest 0.1 %, as one undo step |
 | Ctrl+M / Ctrl+E | Jump to Overview / EXIF in image details |
 | M | Toggle the zoom minimap |
