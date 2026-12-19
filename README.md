@@ -154,7 +154,7 @@ If the source has valid EXIF GPS coordinates, Overview marks them on an offline 
 
 ## Formats and extension seam
 
-The viewer opens PNG, JPEG, JPEG XL, WebP, AVIF, GIF, TIFF, BMP, TGA, HDR, OpenEXR, ICO, Netpbm, QOI, DDS, Farbfeld and JPEG-based Insta360 INSP stills within the underlying decoders' supported variants.
+The viewer opens PNG, JPEG, JPEG XL, WebP, AVIF, GIF, TIFF, BMP, TGA, HDR, OpenEXR, ICO, Netpbm, QOI, DDS, Farbfeld and JPEG-based Insta360 INSP stills within the underlying decoders' supported variants. Animated GIF, WebP and PNG (APNG) play; any edit, or a single-channel view, shows the first frame, which is also what saving writes.
 
 Indexed images from DOS, Amiga and C64 programs open read-only and keep their palette indices:
 
@@ -181,6 +181,6 @@ To add a built-in, add a registry entry and its decoder/encoder callback; viewer
 
 ## Current limits
 
-This first native version displays the first frame of animated images. Editing and display normalize to 8-bit RGBA. HDR tone mapping, wide-gamut/ICC color management and high-bit-depth editing are not implemented. Exports intentionally strip metadata. The inspector shows source tags. JPEG XL is decode-only. HEIC and SVG need additional codecs. WASM, dynamic plugin loading, packaging and platform-specific file associations are not implemented yet.
+Animated AVIF shows its first frame only. Editing and display normalize to 8-bit RGBA. HDR tone mapping, wide-gamut/ICC color management and high-bit-depth editing are not implemented. Exports intentionally strip metadata. The inspector shows source tags. JPEG XL is decode-only. HEIC and SVG need additional codecs. WASM, dynamic plugin loading, packaging and platform-specific file associations are not implemented yet.
 
 The tests cover all built-in export roundtrips (including AVIF), alpha handling, failed-export safety, undo state, codec registration, display pyramid coverage, GPS parsing, input controls and folder navigation with 10,000 neighboring files. Actual pCloud/network latency requires measurement on the target mount; local tests do not establish network performance.

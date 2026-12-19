@@ -1,4 +1,5 @@
 mod about;
+mod animation;
 mod commands;
 mod curves;
 mod histogram;
@@ -222,6 +223,8 @@ pub struct Voir {
     about: Option<about::About>,
     /// The Palette page of the open indexed image, if it is one.
     retro: Option<retro::Page>,
+    /// Playback of the open image, when it is animated.
+    animation: Option<animation::Player>,
     /// The user closed the Palette page; it stays closed for the next indexed images.
     palette_closed: bool,
 }
@@ -347,6 +350,7 @@ impl Voir {
             curves: None,
             about: None,
             retro: None,
+            animation: None,
             palette_closed: false,
         };
         match path {
@@ -391,6 +395,7 @@ impl Voir {
         self.id += 1;
         self.doc = None;
         self.retro = None;
+        self.animation = None;
         self.camera = None;
         self.preview = None;
         self.tiles.clear();
@@ -500,6 +505,15 @@ impl Voir {
                         egui::TextureOptions::LINEAR,
                     ));
                 }
+                Event::Animation(id, result) if id == self.id => match result {
+                    Ok(frames) => self.animation = Some(animation::Player::new(frames)),
+                    // A broken or oversized animation still shows its first frame.
+                    Err(e) => {
+                        if let Some(doc) = &mut self.doc {
+                            doc.metadata.warning.get_or_insert(e);
+                        }
+                    }
+                },
                 Event::Loaded(id, path, result) if id == self.id => {
                     self.loading = false;
                     match result {
@@ -1420,30 +1434,30 @@ impl Voir {
                 let zoom = navigation::snap(self.zoom, ppp);
                 let image_rect = navigation::image_rect(area.center() + self.pan, size, zoom, ppp);
                 let painter = ui.painter_at(area);
-                // A restrained checkerboard communicates alpha without stealing attention.
                 let visible = image_rect.intersect(area);
-                if self.view.checkerboard && doc.pixels.has_alpha && visible.is_positive() {
-                    painter.rect_filled(visible, 0, Color32::from_gray(37));
-                    let cell = 16.0;
-                    for y in 0..(visible.height() / cell).ceil() as i32 {
-                        for x in 0..(visible.width() / cell).ceil() as i32 {
-                            if (x + y) % 2 == 0 {
-                                painter.rect_filled(
-                                    Rect::from_min_size(
-                                        visible.min + Vec2::new(x as f32 * cell, y as f32 * cell),
-                                        Vec2::splat(cell),
-                                    )
-                                    .intersect(visible),
-                                    0,
-                                    Color32::from_gray(43),
-                                );
-                            }
-                        }
-                    }
+                let full = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.));
+                // Frames show the file as loaded, so an edit, or a single-channel view, stops them.
+                let revision = doc.revision;
+                let channel = self.view.channel;
+                let player = self
+                    .animation
+                    .as_mut()
+                    .filter(|_| revision == 0 && channel == voir::tiles::Channel::Composite);
+                let alpha = doc.pixels.has_alpha || player.as_ref().is_some_and(|p| p.has_alpha());
+                let animated = player.and_then(|p| p.overlay(ui.ctx()));
+                // A restrained checkerboard communicates alpha without stealing attention.
+                if self.view.checkerboard && alpha && visible.is_positive() {
+                    navigation::checkerboard(&painter, visible);
                 }
+                // A frame replaces the still image, whose tiles still build for the minimap.
+                let still = if animated.is_some() {
+                    painter.with_clip_rect(Rect::NOTHING)
+                } else {
+                    painter.clone()
+                };
                 self.tiles.paint(
                     ui.ctx(),
-                    &painter,
+                    &still,
                     image_rect,
                     area,
                     self.view.source(doc, self.id),
@@ -1451,15 +1465,12 @@ impl Voir {
                 if self.tiles.overview().is_some() {
                     self.preview = None;
                 } else if let Some(texture) = &self.preview {
-                    painter.image(
-                        texture.id(),
-                        image_rect,
-                        Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.)),
-                        Color32::WHITE,
-                    );
+                    still.image(texture.id(), image_rect, full, Color32::WHITE);
+                }
+                if let Some(frame) = animated {
+                    painter.image(frame, image_rect, full, Color32::WHITE);
                 }
                 // Previews cover the tiles, so dragging or animating never invalidates them.
-                let revision = doc.revision;
                 let cycling = self
                     .retro
                     .as_mut()
@@ -1470,8 +1481,7 @@ impl Voir {
                     .and_then(curves::Dialog::preview)
                     .or(cycling)
                 {
-                    let full = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1.));
-                    painter.rect_filled(image_rect.intersect(area), 0, Color32::from_gray(37));
+                    painter.rect_filled(visible, 0, Color32::from_gray(37));
                     painter.image(preview, image_rect, full, Color32::WHITE);
                 }
                 // Above previews, below tool overlays such as guides and the crop frame.
