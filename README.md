@@ -34,6 +34,12 @@ EOF
 sudo apt update && sudo apt install voir
 ```
 
+## Install on Windows
+
+Each release also ships a portable zip for Windows 10 and 11, x64 (`*-x86_64-pc-windows-msvc.zip`) and Arm64 (`*-aarch64-pc-windows-msvc.zip`). Unzip it anywhere and run `voir.exe`: there is no installer, nothing is written to the registry, and no Visual C++ Redistributable is needed. Settings go to `%APPDATA%\voir` (see [Configuration](#configuration)). To open images with voir, choose *Open with → Choose another app → Choose an app on your PC* and pick `voir.exe`.
+
+## Verifying downloads
+
 Each binary embeds its dependency tree ([cargo auditable](https://github.com/rust-secure-code/cargo-auditable)), so `cargo audit bin voir` works on it. The `.cdx.json` next to each download is the CycloneDX SBOM extracted from that binary. Each downloaded file has its own build provenance attestation:
 
 ```sh

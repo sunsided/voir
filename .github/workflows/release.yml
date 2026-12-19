@@ -1,5 +1,5 @@
-# Release: build auditable binaries, extract the SBOM from each, package a tarball per target
-# plus .deb and AppImage for glibc targets, attest every downloadable file individually
+# Release: build auditable binaries, extract the SBOM from each, package a tarball per Linux
+# target plus .deb and AppImage for glibc targets and a portable zip per Windows target, attest every downloadable file individually
 # (except on pull requests), publish a GitHub Release on version tags, and the signed apt
 # repository to GitHub Pages on stable tags (by dispatching pages.yml).
 # workflow_dispatch and pull requests build and upload workflow artifacts only.
@@ -14,6 +14,10 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-linux.sh
+      - scripts/package-windows.sh
+      - .cargo/config.toml
+      - build.rs
+      - assets/voir.ico
       - scripts/licenses.sh
       - assets/licenses.tsv
       - assets/voir.desktop
@@ -31,6 +35,8 @@ env:
   CARGO_DEB_VERSION: 3.8.0
   APPIMAGETOOL_VERSION: 1.9.1
   APPIMAGE_RUNTIME_VERSION: '20251108'
+  NASM_VERSION: '3.02'
+  NASM_WIN64_SHA256: 161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7
   ALPINE_IMAGE: alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 jobs:
@@ -42,6 +48,9 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +72,13 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             musl: true
+          # Portable Windows builds: a zip with one voir.exe, the C runtime linked statically.
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+            windows: true
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            windows: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,10 +106,10 @@ jobs:
         run: cargo install --locked "auditable2cdx@$AUDITABLE2CDX_VERSION"
 
       - name: Install build dependencies
-        if: ${{ !matrix.musl }}
+        if: ${{ !matrix.musl && !matrix.windows }}
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm desktop-file-utils
       - name: Validate the desktop entry
-        if: ${{ !matrix.musl }}
+        if: ${{ !matrix.musl && !matrix.windows }}
         run: desktop-file-validate assets/voir.desktop
       # The About window lists every bundled crate's license from this file.
       - name: Check the license list is current
@@ -104,17 +120,26 @@ jobs:
             echo "::error file=assets/licenses.tsv::Out of date; run scripts/licenses.sh and commit the result."
             exit 1
           }
+      # rav1d's x86_64 assembly needs NASM; the arm64 build uses no assembly.
+      - name: Install NASM (Windows x86_64)
+        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-connrefused -o nasm.zip "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/win64/nasm-$NASM_VERSION-win64.zip"
+          echo "$NASM_WIN64_SHA256  nasm.zip" | sha256sum -c -
+          7z x -bso0 nasm.zip
+          cygpath -w "$PWD/nasm-$NASM_VERSION" >> "$GITHUB_PATH"
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         if: ${{ !matrix.musl }}
         with:
-          tool: cargo-auditable@${{ env.CARGO_AUDITABLE_VERSION }},cargo-deb@${{ env.CARGO_DEB_VERSION }}
+          tool: ${{ matrix.windows && format('cargo-auditable@{0}', env.CARGO_AUDITABLE_VERSION) || format('cargo-auditable@{0},cargo-deb@{1}', env.CARGO_AUDITABLE_VERSION, env.CARGO_DEB_VERSION) }}
       - name: Build (cargo auditable embeds the dependency tree)
         if: ${{ !matrix.musl }}
         run: cargo auditable build --release --locked --target "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
       - name: Fetch appimagetool and the AppImage runtime
-        if: ${{ !matrix.musl }}
+        if: ${{ !matrix.musl && !matrix.windows }}
         run: |
           arch=${TARGET%%-*}
           mkdir -p "$RUNNER_TEMP/appimage"
@@ -146,8 +171,9 @@ jobs:
           TARGET: ${{ matrix.target }}
 
       - name: Package
-        run: scripts/package-linux.sh "$TARGET" "$LABEL"
+        run: scripts/package-$PLATFORM.sh "$TARGET" "$LABEL"
         env:
+          PLATFORM: ${{ matrix.windows && 'windows' || 'linux' }}
           TARGET: ${{ matrix.target }}
           LABEL: ${{ steps.version.outputs.label }}
 
@@ -156,30 +182,30 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: target/${{ matrix.target }}/release/voir
+          subject-path: target/${{ matrix.target }}/release/${{ matrix.windows && 'voir.exe' || 'voir' }}
       - name: Attest the binary's SBOM
         if: ${{ github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: target/${{ matrix.target }}/release/voir
+          subject-path: target/${{ matrix.target }}/release/${{ matrix.windows && 'voir.exe' || 'voir' }}
           sbom-path: dist/voir-${{ steps.version.outputs.label }}-${{ matrix.target }}.cdx.json
       - name: Attest the SBOM file
         if: ${{ github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/voir-${{ steps.version.outputs.label }}-${{ matrix.target }}.cdx.json
-      - name: Attest the tarball
+      - name: Attest the tarball or zip
         if: ${{ github.event_name != 'pull_request' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/voir-${{ steps.version.outputs.label }}-${{ matrix.target }}.tar.gz
+          subject-path: dist/voir-${{ steps.version.outputs.label }}-${{ matrix.target }}.${{ matrix.windows && 'zip' || 'tar.gz' }}
       - name: Attest the .deb
-        if: ${{ github.event_name != 'pull_request' && !matrix.musl }}
+        if: ${{ github.event_name != 'pull_request' && !matrix.musl && !matrix.windows }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*.deb
       - name: Attest the AppImage
-        if: ${{ github.event_name != 'pull_request' && !matrix.musl }}
+        if: ${{ github.event_name != 'pull_request' && !matrix.musl && !matrix.windows }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*.AppImage
